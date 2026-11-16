@@ -108,7 +108,8 @@ class PixelTileLayer {
         // one shared dynamic buffer, rewritten per tile (4 verts * 4 floats)
         this.buffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(16), gl.DYNAMIC_DRAW);
+        //gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(16), gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 0]), gl.STATIC_DRAW);
     }
 
     onRemove(map, gl) {
@@ -248,14 +249,14 @@ class PixelTileLayer {
         gl.vertexAttribPointer(this.aPos, 2, gl.FLOAT, false, 16, 0);
         gl.vertexAttribPointer(this.aUv, 2, gl.FLOAT, false, 16, 8);
 
-        // only the unit quad ever goes in the buffer now — upload once
-        if (!this._quadUploaded) {
-            const anyTile = this.tiles.values().next().value;
-            if (anyTile && anyTile.verts) {
-                gl.bufferSubData(gl.ARRAY_BUFFER, 0, anyTile.verts);
-                this._quadUploaded = true;
-            }
-        }
+        //// only the unit quad ever goes in the buffer now — upload once
+        //if (!this._quadUploaded) {
+        //    const anyTile = this.tiles.values().next().value;
+        //    if (anyTile && anyTile.verts) {
+        //        gl.bufferSubData(gl.ARRAY_BUFFER, 0, anyTile.verts);
+        //        this._quadUploaded = true;
+        //    }
+        //}
 
         for (const entry of this.tiles.values()) {
             if (!entry.verts) continue;

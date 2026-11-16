@@ -208,6 +208,11 @@ const tileTextureState = new Map();
 const punchedHoleCache = new Map();
 
 
+let serverTimeOffset = 0;
+let serverEvents = []; 
+let activeEvent = 0;
+
+let activeLayers = [0];
 function ensureImageWorker() {
     if (!imageWorker) {
         console.log("Initializing image-worker.js...");
@@ -304,6 +309,7 @@ async function synchronize(syncType = 'partial') { // Default to 'partial'
         return;
     }
 
+    syncEventLayers(syncType);
 
     isSyncing = true;
 
@@ -546,112 +552,6 @@ function getTileMercatorCoordinates(tileKey) {
     return [bl_wgs84, br_wgs84, tr_wgs84, tl_wgs84];
     // --- END: FIX ---
 }
-function drawCachedTilesOnMap() {
-    if (!map || !pixelTileLayer) return;
-    if (map.getZoom() < minZoom) return;
-
-    // Custom layer got dropped by a setStyle -> re-add it
-    if (!map.getLayer(pixelTileLayer.id)) {
-        pixelTileLayer.clear();
-        tileTextureState.clear();
-        map.addLayer(pixelTileLayer);
-    }
-    map.moveLayer(pixelTileLayer.id);
-
-    // --- START: OPTIMIZED BOUNDS CALCULATION (unchanged) ---
-    const MIN_BUFFER_METERS = 7 * SYNC_TILE_SIZE * gridSize;
-
-    const mapBounds = map.getBounds();
-    const swMerc = turf.toMercator(mapBounds.getSouthWest().toArray());
-    const neMerc = turf.toMercator(mapBounds.getNorthEast().toArray());
-    const mercWidth = neMerc[0] - swMerc[0];
-    const mercHeight = neMerc[1] - swMerc[1];
-
-    const centerMerc = turf.toMercator(map.getCenter().toArray());
-
-    const totalBufferedWidth = Math.max(mercWidth * 2, MIN_BUFFER_METERS);
-    const totalBufferedHeight = Math.max(mercHeight * 2, MIN_BUFFER_METERS);
-
-    const bufferedSwLngLat = turf.toWgs84([
-        centerMerc[0] - totalBufferedWidth / 2,
-        centerMerc[1] - totalBufferedHeight / 2
-    ]);
-    const bufferedNeLngLat = turf.toWgs84([
-        centerMerc[0] + totalBufferedWidth / 2,
-        centerMerc[1] + totalBufferedHeight / 2
-    ]);
-
-    const bufferedMapBounds = new maplibregl.LngLatBounds(bufferedSwLngLat, bufferedNeLngLat);
-    // --- END: OPTIMIZED BOUNDS CALCULATION ---
-
-    for (const [tileKey, entry] of tileImageCache.entries()) {
-
-        const { colorBitmap, userBitmap, timestamp } = entry;
-        if (!colorBitmap || !userBitmap) continue;
-
-        const tileCoords = getTileMercatorCoordinates(tileKey); // 4 lng/lat corners
-        const tileBounds = new maplibregl.LngLatBounds(tileCoords[0], tileCoords[2]);
-
-        const tb = tileBounds;
-        const bb = bufferedMapBounds;
-        const isOutside = bb.getWest() > tb.getEast() ||
-            bb.getEast() < tb.getWest() ||
-            bb.getSouth() > tb.getNorth() ||
-            bb.getNorth() < tb.getSouth();
-
-        if (isOutside) {
-            pixelTileLayer.removeTile(tileKey);
-            tileTextureState.delete(tileKey);
-            continue;
-        }
-
-        // --- TILE IS VISIBLE ---
-
-        const state = tileTextureState.get(tileKey);
-
-        const needsUpdate = !state ||
-            !pixelTileLayer.hasTile(tileKey) ||
-            state.timestamp !== timestamp ||
-            state.viewMode !== isUserViewEnabled;
-
-        if (!needsUpdate) continue;
-        if (state && state.isGenerating) continue;
-
-        const targetViewMode = isUserViewEnabled;
-
-        tileTextureState.set(tileKey, {
-            timestamp,
-            viewMode: targetViewMode,
-            isGenerating: true
-        });
-
-        const generationTask = async () => {
-            let temp = null;
-            try {
-                let sourceBitmap = colorBitmap;
-                if (targetViewMode) {
-                    temp = await generateUserViewBitmap(userBitmap);
-                    sourceBitmap = temp;
-                }
-
-                // setTile re-applies any registered holes for this tile
-                pixelTileLayer.setTile(tileKey, sourceBitmap, tileCoords);
-
-                const s = tileTextureState.get(tileKey);
-                if (s) s.isGenerating = false;
-
-            } catch (err) {
-                console.error(`Failed to upload texture for tile ${tileKey}:`, err);
-                tileTextureState.delete(tileKey);
-            } finally {
-                if (temp && !temp.closed) temp.close();
-            }
-        };
-
-        generationTaskQueue.push(generationTask);
-        processGenerationQueue();
-    }
-}
 
 /**
  * Returns a new ImageBitmap with the given 1x pixels cleared to transparent.
@@ -678,82 +578,6 @@ function sampleBitmapTexel(bitmap, x, y) {
         Math.round(d[2] * a / 255),
         a
     ]);
-}
-
-/**
- * Reconciles the GPU texture for `tileKey` with the current transparent
- * entries in queuedPixels. Synchronous, diff-based, ~microseconds per click.
- */
-function updatePunchedHoleTile(tileKey) {
-    if (!map || !pixelTileLayer) return;
-
-    const baseEntry = tileImageCache.get(tileKey);
-    if (!baseEntry || !baseEntry.colorBitmap) return;
-
-    const [originXStr, originYStr] = tileKey.split(',');
-    const tileOriginX = parseInt(originXStr, 10);
-    const tileOriginY = parseInt(originYStr, 10);
-
-    const width = baseEntry.colorBitmap.width;
-    const height = baseEntry.colorBitmap.height;
-
-    // 1. What SHOULD be punched, per the current queue
-    const desired = new Set();
-    for (const pixel of queuedPixels.values()) {
-        if (pixel.color !== "#00000000") continue;
-
-        const localX = pixel.gridX - tileOriginX;
-        const localY = pixel.gridY - tileOriginY;
-
-        if (localX >= 0 && localX < width && localY >= 0 && localY < height) {
-            desired.add(localX + ',' + localY);
-        }
-    }
-
-    // 2. Diff against what IS punched
-    const applied = pixelTileLayer.getHoles(tileKey);
-
-    const toAdd = [];
-    for (const k of desired) if (!applied.has(k)) toAdd.push(k);
-
-    const toRemove = [];
-    for (const k of applied) if (!desired.has(k)) toRemove.push(k);
-
-    if (toAdd.length === 0 && toRemove.length === 0) return;
-
-    const parse = (k) => {
-        const i = k.indexOf(',');
-        return [+k.slice(0, i), +k.slice(i + 1)];
-    };
-
-    // 3. Punch new holes
-    for (const k of toAdd) {
-        const [x, y] = parse(k);
-        pixelTileLayer.addHole(tileKey, x, y);
-    }
-
-    // 4. Restore un-erased pixels
-    if (toRemove.length > 0) {
-        if (isUserViewEnabled) {
-            // The resident texture is the recoloured user-ownership view, so
-            // colorBitmap is the wrong thing to sample. Force a clean re-upload;
-            // setTile() re-applies whatever holes remain.
-            for (const k of toRemove) {
-                const [x, y] = parse(k);
-                pixelTileLayer.removeHole(tileKey, x, y);
-            }
-            const st = tileTextureState.get(tileKey);
-            if (st) st.timestamp = -1;   // invalidate
-            drawCachedTilesOnMap();
-        } else {
-            for (const k of toRemove) {
-                const [x, y] = parse(k);
-                pixelTileLayer.removeHole(tileKey, x, y);
-                pixelTileLayer.setTexel(tileKey, x, y,
-                    sampleBitmapTexel(baseEntry.colorBitmap, x, y));
-            }
-        }
-    }
 }
 
 async function ScreenshotArea(startGrid, endGrid, pxPerPixel = 1) {
@@ -1701,8 +1525,19 @@ async function initMap() {
     });
 }
 async function placePixels() {
-    if (isPlacingRequestInProgress) {
-        return;
+    if (isPlacingRequestInProgress) return;
+    if (queuedPixelsObjects.size === 0) return;
+
+    // Capture the target now, so switching layers mid-request can't misroute.
+    const eventId = getSelectedEventId();
+    const isEvent = eventId !== null;
+
+    if (isEvent) {
+        const status = getEventPaintStatus(eventId);
+        if (!status.ok) {
+            showAlert("Event", status.reason);
+            return;
+        }
     }
 
     const commitButton = document.getElementById('commitBtn');
@@ -1712,36 +1547,42 @@ async function placePixels() {
         commitButton.textContent = 'Painting...';
 
         const pixelsToSend = Array.from(queuedPixelsObjects.values());
+        const count = pixelsToSend.length;
 
-        // --- START: FIX ---
-        // 1. Find all tiles that had transparent pixels *before* we clear the queue.
-        //    We use -1 because queuedPixelsObjects stores colors as integers.
+        // Base layer only: tiles with punched holes (transparent = -1) that must be restored.
         const affectedTileKeys = new Set();
-        for (const pixel of pixelsToSend) {
-            if (pixel.Color === -1) { // -1 is the integer for #00000000
-                const tileX = Math.floor(pixel.GridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-                const tileY = Math.floor(pixel.GridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-                affectedTileKeys.add(`${tileX},${tileY}`);
+        if (!isEvent) {
+            for (const pixel of pixelsToSend) {
+                if (pixel.Color === -1) {
+                    const tileX = Math.floor(pixel.GridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
+                    const tileY = Math.floor(pixel.GridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
+                    affectedTileKeys.add(`${tileX},${tileY}`);
+                }
             }
         }
-        // --- END: FIX ---
 
         localStorage.setItem('LastCoords', [...queuedPixelsObjects.keys()].pop().toString());
 
-        const ToSend = JSON.stringify({ Token: tokenUser, Subject: subject, UserId: userID, Pixels: pixelsToSend });
+        let result;
+        if (isEvent) {
+            result = await sendEventPixels(eventId, pixelsToSend);
+        } else {
+            const res = await fetch(url + "/PlacePixels", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ Token: tokenUser, Subject: subject, UserId: userID, Pixels: pixelsToSend })
+            });
+            const text = await res.text();
+            result = { ok: res.ok && text === "Ok", status: res.status, text };
+        }
 
-        const res = await fetch(url + "/PlacePixels", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: ToSend
-        });
-
-        const text = await res.text();
-        if (res.ok && text === "Ok") {
+        if (result.ok) {
             playThump();
 
-            currentEnergy -= queuedPixels.size;
-            userData["pixels"] += queuedPixels.size;
+            // Spend locally from the right pool; the server sync corrects any drift.
+            const src = isEvent ? getEventEnergyEntry(eventId) : userData;
+            spendLocalEnergy(src, count);
+            currentEnergy = Math.max(0, currentEnergy - count);
 
             queuedPixels.clear();
             queuedCorners.clear();
@@ -1752,29 +1593,18 @@ async function placePixels() {
                 const st = tileTextureState.get(tileKey);
                 if (st) st.timestamp = -1;
             }
-            //drawCachedTilesOnMap();
-
-            //// --- START: FIX ---
-            //// 2. Now that the queue is clear, "un-punch" all affected tiles.
-            ////    This will clear the punchedHoleBlobCache and restore the base map image,
-            ////    allowing drawCachedTilesOnMap() to work correctly.
-            //for (const tileKey of affectedTileKeys) {
-            //    // We don't need to await this. We just want to trigger the updates.
-            //    // The update function will see the empty queue and restore the base tile.
-            //    updatePunchedHoleTile(tileKey);
-            //}
-            //// --- END: FIX ---
-
+        } else if (result.status === 401) {
+            logOut();
         } else {
-            if (res.status === 401) {
-                logOut();
-            } else {
-                showAlert("Error", text);
-            }
+            showAlert("Error", result.text);
         }
 
-        await synchronize('full');
-        drawCachedTilesOnMap(); // This will now correctly update the map
+        if (isEvent) {
+            if (result.ok) await onEventPixelsCommitted(eventId, pixelsToSend);
+        } else {
+            await synchronize('full');
+            drawCachedTilesOnMap();
+        }
         refresh();
 
     } catch (err) {
@@ -1785,7 +1615,6 @@ async function placePixels() {
         commitButton.textContent = `Paint (${queuedPixels.size})`;
     }
     saveConfigServer();
-
 }
 async function fetchPixels(centerX, centerY) {
     try {
@@ -2388,6 +2217,37 @@ async function tryAutoLogin() {
         console.error("An error occurred during auto-login:", err);
     }
 }
+function serverNow() {
+    return Math.floor(Date.now() / 1000 + serverTimeOffset);
+}
+
+async function syncServerState() {
+    try {
+        const t0 = Date.now();
+        const response = await fetch(url + "/Init", { cache: "no-store" });
+        const t1 = Date.now();
+        if (!response.ok) return;
+
+        const data = await response.json();
+
+        // Server time is floored to the second, so +0.5 centers it;
+        // compare against the midpoint of the request to cancel out latency.
+        const clientMid = (t0 + t1) / 2000;
+        serverTimeOffset = (data.time + 0.5) - clientMid;
+
+        serverEvents = (data.events || []).map(
+            ([id, name, description, startsAt, endsAt, state]) =>
+                ({ id, name, description, startsAt, endsAt, state })
+        );
+
+    } catch (err) {
+        console.error("Failed to sync server state:", err);
+        // Keep offset 0 / previous values as fallback
+    }
+}
+
+function isEventActive(ev) { return ev.state === 2; }
+
 async function init() {
     prepareLocationButtons();
     loadUserConfig();
@@ -2462,7 +2322,11 @@ async function init() {
 
 
     await tryAutoLogin();
+    await syncServerState();
+    onServerEventsUpdated();
     initMap();
+    initEventLayers(document.getElementById('layerPickerList'));
+    startEventGui();
     updateEnergyCounter();
     refresh();
     SetColors()
@@ -3292,110 +3156,6 @@ function drawQueuedAndPreviewPixelsOnCanvas() {
     }
 }
 
-function drawPlacedPixelsOnCanvas() {
-    if (!pixelCanvasCtx || !map || !placedPixels) return;
-
-    const { width, height } = pixelCanvas;
-    pixelCanvasCtx.clearRect(0, 0, width, height);
-
-    if (map.getZoom() < userConfig.renderLevel) {
-        return;
-    }
-    const resolutionToUse = 4; // Using a fixed resolution as in your example
-
-    const bounds = map.getBounds();
-    const sw = turf.toMercator([bounds.getWest(), bounds.getSouth()]);
-    const ne = turf.toMercator([bounds.getEast(), bounds.getNorth()]);
-
-    const buffer = TILE_GRID_SIZE * gridSize;
-    const minTileX = Math.floor((sw[0] - buffer) / (TILE_GRID_SIZE * gridSize));
-    const maxTileX = Math.floor((ne[0] + buffer) / (TILE_GRID_SIZE * gridSize));
-    const minTileY = Math.floor((sw[1] - buffer) / (TILE_GRID_SIZE * gridSize));
-    const maxTileY = Math.floor((ne[1] + buffer) / (TILE_GRID_SIZE * gridSize));
-
-    for (let tx = minTileX; tx <= maxTileX; tx++) {
-        for (let ty = minTileY; ty <= maxTileY; ty++) {
-            // Skip this tile if there's no pixel data for it.
-            if (!pixelsByTile.has(`${tx},${ty}`)) {
-                continue;
-            }
-
-            const tileKey = `${tx},${ty}:${resolutionToUse}`;
-            const tileCanvas = tileCache.get(tileKey);
-
-            // **CRITICAL CHANGE**: Only draw if the tile is in the cache.
-            // Do NOT generate it here.
-            if (tileCanvas) {
-                const tileMerc_BL_x = (tx * TILE_GRID_SIZE * gridSize) - halfSize;
-                const tileMerc_BL_y = (ty * TILE_GRID_SIZE * gridSize) - halfSize;
-                const tileMerc_TR_x = ((tx + 1) * TILE_GRID_SIZE * gridSize) - halfSize;
-                const tileMerc_TR_y = ((ty + 1) * TILE_GRID_SIZE * gridSize) - halfSize;
-
-                const screenBottomLeft = map.project(turf.toWgs84([tileMerc_BL_x, tileMerc_BL_y]));
-                const screenTopRight = map.project(turf.toWgs84([tileMerc_TR_x, tileMerc_TR_y]));
-
-                // ... The rest of your coordinate and ctx.drawImage logic is correct and remains here ...
-                const contentDrawX = screenBottomLeft.x;
-                const contentDrawY = screenTopRight.y;
-                const contentScreenWidth = Math.abs(screenTopRight.x - screenBottomLeft.x);
-                const contentScreenHeight = Math.abs(screenBottomLeft.y - screenTopRight.y);
-
-                const GUTTER_SIZE = 1;
-                const gutterScreenWidth = (contentScreenWidth / TILE_GRID_SIZE) * GUTTER_SIZE;
-                const gutterScreenHeight = (contentScreenHeight / TILE_GRID_SIZE) * GUTTER_SIZE;
-
-                const finalDrawX = contentDrawX - gutterScreenWidth;
-                const finalDrawY = contentDrawY - gutterScreenHeight;
-                const finalScreenWidth = contentScreenWidth + 2 * gutterScreenWidth;
-                const finalScreenHeight = contentScreenHeight + 2 * gutterScreenHeight;
-
-                pixelCanvasCtx.drawImage(tileCanvas, finalDrawX, finalDrawY, finalScreenWidth, finalScreenHeight);
-            }
-        }
-    }
-
-    if (map.getZoom() >= minZoom) {
-        for (const [key, pixel] of queuedPixels.entries()) {
-            if (pixel.color != "#00000000") {
-                continue
-            }
-
-            const mercX_center = pixel.gridX * gridSize;
-            const mercY_center = pixel.gridY * gridSize;
-
-            // This bounds check is good, let's keep it
-            if (mercX_center < sw[0] || mercX_center > ne[0] || mercY_center < sw[1] || mercY_center > ne[1]) {
-                continue;
-            }
-
-            // --- START: ALIGNMENT-CORRECTED LOGIC ---
-
-            // 1. Define the pixel's corners in Mercator by offsetting from its center
-            const merc_BL = [mercX_center - halfSize, mercY_center - halfSize]; // Bottom-Left
-            const merc_TR = [mercX_center + halfSize, mercY_center + halfSize]; // Top-Right
-
-            // 2. Project these precise corners to screen coordinates
-            const screen_BL = map.project(turf.toWgs84(merc_BL));
-            const screen_TR = map.project(turf.toWgs84(merc_TR));
-
-            // 3. Calculate the on-screen position and size from the projected corners
-            const finalDrawX = screen_BL.x;
-            const finalDrawY = screen_TR.y;
-            const finalScreenWidth = Math.abs(screen_TR.x - screen_BL.x);
-            const finalScreenHeight = Math.abs(screen_BL.y - screen_TR.y);
-
-            // 4. Use these values to clear the perfectly aligned area
-            pixelCanvasCtx.clearRect(
-                Math.round(finalDrawX),
-                Math.round(finalDrawY),
-                Math.ceil(finalScreenWidth),
-                Math.ceil(finalScreenHeight)
-            );
-
-            // --- END: ALIGNMENT-CORRECTED LOGIC ---
-        }
-    }
-}
 const colorStringToRgbCache = new Map();
 function hexToRgb(hex) {
     //console.log(hex)
@@ -3785,18 +3545,15 @@ function changeColor(color) {
     }
 }
 function updateEnergyCounter(timeToFullString) {
-    // Get references to the two separate display elements
     const maxChargeEl = document.getElementById('maxChargeTimer');
     const currentEnergyEl = document.getElementById('currentEnergyDisplay');
 
-    // Update the "Max Charge" timer text
     if (maxChargeEl) {
         maxChargeEl.innerText = `${timeToFullString}`;
     }
 
-    // Update the "current/max" energy text
     if (currentEnergyEl) {
-        currentEnergyEl.innerText = `${currentEnergy}/${maxEnergy} ${timer}s`;
+        currentEnergyEl.innerText = `${currentEnergy}/${getActiveMaxEnergy()} ${timer}s`;
     }
 
     refresh();
@@ -3980,22 +3737,23 @@ function getLinePoints(x0, y0, x1, y1) {
     return points;
 }
 function placePixelAt(key, gridX, gridY, batchMode = false) {
-    if (map.getZoom() < drawingZoom) return;
+    const NO_CHANGE = { changed: false, tileKey: null };
 
-    if (!userConfig.placePastMaxLimit && (queuedPixels.size + 1 > userData.maxEnergy)) {
-        return;
-    }
+    if (map.getZoom() < drawingZoom) return NO_CHANGE;
+    if (!canPaintOnCurrentLayer()) return NO_CHANGE;
 
-    if (!userConfig.placePastLimit && (queuedPixels.size + 1 > currentEnergy)) {
-        return;
-    }
-
-    // --- START: MODIFICATION ---
+    const maxEnergy = getActiveMaxEnergy();
     const existingPixel = queuedPixels.get(key);
+    const addsPixel = !existingPixel;
+
+    if (addsPixel) {
+        if (!userConfig.placePastMaxLimit && (queuedPixels.size + 1 > maxEnergy)) return NO_CHANGE;
+        if (!userConfig.placePastLimit && (queuedPixels.size + 1 > currentEnergy)) return NO_CHANGE;
+    }
+
     const wasTransparent = existingPixel && existingPixel.color === "#00000000";
     let changeOccurred = false;
 
-    // 1. Update the Data (Synchronous & Fast)
     if (existingPixel) {
         if (existingPixel.color !== pixelColor) {
             existingPixel.color = pixelColor;
@@ -4004,21 +3762,18 @@ function placePixelAt(key, gridX, gridY, batchMode = false) {
             changeOccurred = true;
         }
     } else {
-        const newPixelData = {
+        queuedPixels.set(key, {
             key: key,
             gridX: gridX,
             gridY: gridY,
             color: pixelColor,
-            properties: { UserId: userID }
-        };
-        queuedPixels.set(key, newPixelData);
-        queuedPixelsObjects.set(key, { GridX: gridX, GridY: gridY, Color: HexToInt(pixelColor), UserId: userID });
+            properties: { UserId: userID } // kept: local rendering may read it
+        });
+        queuedPixelsObjects.set(key, { GridX: gridX, GridY: gridY, Color: HexToInt(pixelColor) });
 
-        // Geometry calculation (Keep this here)
         const snappedX = gridX * gridSize;
         const snappedY = gridY * gridSize;
-        const cornerSegs = makeCorners([snappedX, snappedY]);
-        const cornerFeatures = cornerSegs.map(seg => {
+        const cornerFeatures = makeCorners([snappedX, snappedY]).map(seg => {
             seg.properties = { parentKey: key };
             return seg;
         });
@@ -4027,41 +3782,36 @@ function placePixelAt(key, gridX, gridY, batchMode = false) {
         changeOccurred = true;
     }
 
-    // 2. Determine Side Effects
+    // Holes are punched into base-layer tiles; skip that on event layers.
     let tileKeyToUpdate = null;
     const isNowTransparent = pixelColor === "#00000000";
-
-    if (wasTransparent || isNowTransparent) {
+    if (!isEventLayerSelected() && (wasTransparent || isNowTransparent)) {
         const tileX = Math.floor(gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
         const tileY = Math.floor(gridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
         tileKeyToUpdate = `${tileX},${tileY}`;
     }
 
-    // 3. Immediate feedback if NOT in batch mode (Single Click)
     if (!batchMode && changeOccurred) {
         throttledPlaySound();
-        refresh(); // Call refresh directly for instant feedback on single clicks
-        if (tileKeyToUpdate) updatePunchedHoleTile(tileKeyToUpdate); // Fire and forget
+        refresh();
+        if (tileKeyToUpdate) updatePunchedHoleTile(tileKeyToUpdate);
     }
 
     return { changed: changeOccurred, tileKey: tileKeyToUpdate };
 }
-
 function removePixelAt(key, batchMode = false) {
-    if (map.getZoom() < drawingZoom) return { changed: false };
+    const NO_CHANGE = { changed: false, tileKey: null };
+    if (map.getZoom() < drawingZoom) return NO_CHANGE;
 
     const obj = queuedPixelsObjects.get(key);
-    if (!obj) return { changed: false };
+    if (!obj) return NO_CHANGE;
 
-    const ColorQueued = obj.Color;
-
-    // Data update
     queuedPixels.delete(key);
     queuedPixelsObjects.delete(key);
     queuedCorners.delete(key);
 
     let tileKeyToUpdate = null;
-    if (ColorQueued === -1) { // Was transparent
+    if (obj.Color === -1 && !isEventLayerSelected()) {
         const tileX = Math.floor(obj.GridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
         const tileY = Math.floor(obj.GridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
         tileKeyToUpdate = `${tileX},${tileY}`;
@@ -4074,7 +3824,6 @@ function removePixelAt(key, batchMode = false) {
 
     return { changed: true, tileKey: tileKeyToUpdate };
 }
-
 async function applyBrushAction(centerGridX, centerGridY, mode = 'paint') {
     // 1. Calculate Targets
     const brushTargets = currentBrushPattern.map(offset => {
@@ -6591,43 +6340,39 @@ fileInput.addEventListener("change", () => {
     updateFileFeedback();
 });
 
+let lastEnergySourceKey = null;
+
 setInterval(() => {
-    let timeToFullString = "0s"; // Default value for when energy is full
+    let timeToFullString = "0s";
+    const sourceKey = getEnergySourceKey();
+    const src = getActiveEnergySource();
 
-    if (userData && Object.keys(userData).length > 0) {
-        const currentTime = Math.floor(Date.now() / 1000);
-        const timeElapsed = currentTime - userData.checkedTick;
-        const energyGenerated = Math.floor(timeElapsed / userData.energyRate);
+    if (src) {
+        const st = computeEnergyState(src);
+        currentEnergy = st.current;
+        timer = st.timer;
 
-        let potentialEnergy = userData.energy + energyGenerated;
-        currentEnergy = Math.min(potentialEnergy, userData.maxEnergy);
-
-        if (userData.energy >= userData.maxEnergy) {
-            currentEnergy = userData.energy;
+        // Switching layers onto a full pool shouldn't play the "max" sound.
+        if (sourceKey !== lastEnergySourceKey) {
+            hasPlayedMaxSound = st.full;
         }
 
-        if (currentEnergy >= userData.maxEnergy) {
-            timer = 0;
-
+        if (st.full) {
             if (!hasPlayedMaxSound) {
                 playMaxCharges();
                 hasPlayedMaxSound = true;
             }
-
         } else {
-            const secondsIntoCurrentCycle = timeElapsed % userData.energyRate;
-            timer = userData.energyRate - secondsIntoCurrentCycle;
-
             hasPlayedMaxSound = false;
+            timeToFullString = formatTime(st.secondsToFull);
         }
-
-        if (currentEnergy < userData.maxEnergy) {
-            const energyNeeded = userData.maxEnergy - currentEnergy;
-            const secondsToMaxCharge = timer + ((energyNeeded - 1) * userData.energyRate);
-            timeToFullString = formatTime(secondsToMaxCharge);
-        }
+    } else if (isEventLayerSelected()) {
+        // Event picked but no energy entry from the server yet: don't reuse base energy.
+        currentEnergy = 0;
+        timer = 0;
     }
 
+    lastEnergySourceKey = sourceKey;
     updateEnergyCounter(timeToFullString);
 }, 1000);
 setInterval(() => {
@@ -7928,7 +7673,7 @@ document.getElementById('modMailReplyInput')?.addEventListener('keypress', funct
 
 
 /* =========================================================================
- * PAINT-LAG FIX  --  appended 2026-08-02, patch v0.2.0
+ * PAINT-LAG FIX
  *
  * Removes the O(queue-size) re-projection that ran inside the mousemove
  * handler. Measured at 41.2% of a 156 s performance trace, of which

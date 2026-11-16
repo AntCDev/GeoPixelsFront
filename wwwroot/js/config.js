@@ -138,6 +138,8 @@ function populateConfigMenu() {
     const customThemeInput = document.getElementById('customThemeInput');
     themePicker.value = userConfig.theme || 'default';
     customThemeInput.classList.toggle('hidden', themePicker.value !== 'custom');
+
+    populateEventsConfig();
 }
 async function saveUserConfig() {
     // --- Get standard config values ---
@@ -208,6 +210,7 @@ async function saveUserConfig() {
     updateGlobalVolume();
     minZoom = userConfig.renderLevel;
     drawingZoom = userConfig.drawLevel;
+    commitEventsConfig();
     toggleConfig();
     saveConfigServer();
 }
@@ -230,6 +233,8 @@ function restoreDefaultConfig() {
     document.getElementById('highlightErrorsCheckbox').checked = defaultConfig.highlightGhostErrors;
     document.getElementById('highlightTransparentErrorsCheckbox').checked = defaultConfig.highlightTransparentErrors;
     document.getElementById('highlightSameColorErrorsCheckbox').checked = defaultConfig.highlightSameColorErrors;
+
+    resetEventsConfig();
 }
 
 document.getElementById("configOverlay").addEventListener("click", (e) => {
