@@ -3,7 +3,9 @@ const defaultConfig = {
     drawLevel: 13.5,
     renderLevel: 10.5,
     soundVolume: 40,
-    theme: 'default',
+    primaryStyle: null,
+    secondaryStyle: null,
+
     placePastLimit: true,
     placePastMaxLimit: true,
     erasePixelsSameColor: true,
@@ -61,32 +63,18 @@ function loadUserConfig() {
         }
     }
 
-    // 1. Merge Config
-    // This ensures that if 'brushes' doesn't exist in savedConfig, 
-    // it picks it up from defaultConfig.
-    userConfig = { ...defaultConfig, ...savedConfig };
+    migrateStyleConfig(savedConfig);
 
-    // 2. Deep merge objects that standard spread syntax doesn't handle deeply
+    userConfig = { ...defaultConfig, ...savedConfig };
     userConfig.keybinds = { ...defaultConfig.keybinds, ...(savedConfig.keybinds || {}) };
 
-    // 3. Handle Custom Theme
-    const savedCustomTheme = localStorage.getItem('customTheme');
-    if (userConfig.theme === 'custom' && savedCustomTheme) {
-        try {
-            styleCustom = JSON.parse(savedCustomTheme);
-        } catch (e) {
-            console.error("Could not parse customTheme from localStorage:", e);
-            userConfig.theme = 'default';
-        }
-    }
+    // 3. Custom style
+    loadCustomStyleFromStorage(); 
 
-    // 4. Safety Check for Brushes
-    // If for some reason the array is malformed, force reset it to default
     if (!Array.isArray(userConfig.brushes) || userConfig.brushes.length !== 5) {
         userConfig.brushes = JSON.parse(JSON.stringify(defaultConfig.brushes));
     }
 
-    // Persist merged config to save any new default keys/presets for the next session
     localStorage.setItem('userConfig', JSON.stringify(userConfig));
 }
 function toggleConfig() {
@@ -133,11 +121,7 @@ function populateConfigMenu() {
     document.getElementById('highlightTransparentErrorsCheckbox').checked = userConfig.highlightTransparentErrors;
     document.getElementById('highlightSameColorErrorsCheckbox').checked = userConfig.highlightSameColorErrors;
 
-    // Set the theme picker's value and visibility
-    const themePicker = document.getElementById('themePicker');
-    const customThemeInput = document.getElementById('customThemeInput');
-    themePicker.value = userConfig.theme || 'default';
-    customThemeInput.classList.toggle('hidden', themePicker.value !== 'custom');
+    populateStylePickers();
 
     populateEventsConfig();
 }
@@ -158,33 +142,7 @@ async function saveUserConfig() {
     const highlightSameColorErrors = document.getElementById('highlightSameColorErrorsCheckbox').checked;
 
     // --- Handle theme selection ---
-    const selectedTheme = document.getElementById('themePicker').value;
-    const customThemeInput = document.getElementById('customThemeInput');
-
-    if (selectedTheme === 'custom' && customThemeInput.files.length > 0) {
-        const file = customThemeInput.files[0];
-        try {
-            const fileContent = await file.text();
-            const customThemeJson = JSON.parse(fileContent);
-
-            styleCustom = customThemeJson; // Update global variable
-            localStorage.setItem('customTheme', JSON.stringify(customThemeJson));
-            userConfig.theme = 'custom';
-        } catch (e) {
-            alert("Error: Could not read or parse theme file. Please ensure it's valid JSON.");
-            console.error("Failed to process custom theme file:", e);
-        }
-    } else {
-        userConfig.theme = selectedTheme;
-        if (selectedTheme !== 'custom') {
-            // Clean up custom theme if user switches away from it
-            localStorage.removeItem('customTheme');
-            styleCustom = null;
-        }
-    }
-
-    // --- Apply the new theme to the map immediately ---
-    await applyTheme(userConfig.theme);
+    await commitStyleConfig();
 
     // --- Update the main userConfig object ---
     // We use spread syntax to keep existing data (like 'brushes') that isn't in this form
@@ -234,6 +192,7 @@ function restoreDefaultConfig() {
     document.getElementById('highlightTransparentErrorsCheckbox').checked = defaultConfig.highlightTransparentErrors;
     document.getElementById('highlightSameColorErrorsCheckbox').checked = defaultConfig.highlightSameColorErrors;
 
+    resetStylePickers();
     resetEventsConfig();
 }
 
@@ -293,6 +252,8 @@ async function loadConfigServer() {
 
         // --- 1. Process ConfigSettings ---
         if (data.configSettings && Object.keys(data.configSettings).length > 0) {
+
+            migrateStyleConfig(data.configSettings);
 
             // A. Merge Server Data with Defaults
             // This ensures if the server has an old config without 'brushes', 
@@ -356,9 +317,10 @@ async function loadConfigServer() {
         renderLoadouts();
 
         // Apply Theme specifically (since it might be custom)
-        if (userConfig.theme) {
-            applyTheme(userConfig.theme);
-        }
+        //if (userConfig.theme) {
+        //    applyTheme(userConfig.theme);
+        //}
+        applyStyleSlot();
 
     } catch (error) {
         console.error('Error during loadConfigServer fetch:', error);

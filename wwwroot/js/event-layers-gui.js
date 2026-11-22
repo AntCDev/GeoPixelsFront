@@ -187,7 +187,7 @@ function setActiveEvent(id) {
     rememberVisibility();
     saveEventPrefs();
     refreshEventGui();
-    if (typeof updateEnergyCounter === 'function') updateEnergyCounter();
+    tickEnergy(); 
 }
 
 /** Opt-in list from Settings -> prefs -> layers. */

@@ -1,8 +1,5 @@
 ﻿let isPageVisible = !document.hidden;
 let keybindMap = {};
-let styleBright;
-let styleDark;
-let styleCustom = null; 
 let targetId;
 
 let isUserViewEnabled = false;
@@ -474,6 +471,8 @@ async function synchronize(syncType = 'partial') { // Default to 'partial'
             }
             refresh();
 
+
+
             if (workerResult.userData) {
                 userData = workerResult.userData;
                 checkBanned();
@@ -493,10 +492,10 @@ async function synchronize(syncType = 'partial') { // Default to 'partial'
                 const requiredXP = xpForNextLevelStart - xpForCurrentLevelStart;
                 const currentXP = totalExperience - xpForCurrentLevelStart;
 
-                // --- MODIFIED LINE ---
-                // Pass totalExperience as the new fourth argument
                 updateLevelIndicator(currentXP, requiredXP, currentLevel, totalExperience);
-                // --- END MODIFIED LINE ---
+
+                const star = workerResult.userData?.star;
+                if (star != null) window.WinterFX?.triggerStar(star);
             }
         }
         drawCachedTilesOnMap();
@@ -735,27 +734,18 @@ async function processChunkOnMap(hiddenMap, hiddenDiv, minX, maxX, minY, maxY, p
     });
 }
 async function initMap() {
-    let styleText = await fetch(url + "/style").then(r => r.text());
-    styleText = styleText.replaceAll("http://localhost:5039", url);
-    styleBright = JSON.parse(styleText);
+    const initialStyle = await getInitialStyle();
 
-    // 1. Try to get shared location
     const sharedLngLat = getSharedLocationFromUrl();
-
-    // 2. Try to get last active location
     const lastLngLat = getLastActiveLocation();
-
-    // 3. Determine the starting center based on priority
-    // Order: Shared -> Last Active -> Default
     const initialCenter = sharedLngLat || lastLngLat || [24.245, 40.257];
 
     map = new maplibregl.Map({
         container: 'map',
-        style: styleBright,
+        style: initialStyle,
         center: initialCenter,
         zoom: 14
     });
-
     //center: sharedLngLat || [-74.006, 40.7128],
 
     //{
@@ -763,7 +753,6 @@ async function initMap() {
     //        "lat": 40.25744969467916
     //}
 
-    await applyTheme(userConfig.theme);
 
     map.on('style.load', () => {
         map.setProjection({ type: 'mercator' });
@@ -2239,6 +2228,7 @@ async function syncServerState() {
             ([id, name, description, startsAt, endsAt, state]) =>
                 ({ id, name, description, startsAt, endsAt, state })
         );
+        setAvailableStyles(data.styles, data.defaultStyles);
 
     } catch (err) {
         console.error("Failed to sync server state:", err);
@@ -2544,7 +2534,7 @@ async function logIn(data) {
     setInterval(fetchUserNotifications, 60000); 
     initModMailSystem()
 
-    await applyTheme(userConfig.theme);
+    //await applyTheme(userConfig.theme);
 }
 async function getUserGuild() {
     // Ensure user is logged in before making the request
@@ -2588,45 +2578,7 @@ async function getUserGuild() {
         console.error('A network error occurred while fetching user guild data:', error);
     }
 }
-async function applyTheme(themeName) {
-    if (!map) return; // Exit if map isn't initialized
 
-    try {
-        switch (themeName) {
-            case 'dark':
-                if (!styleDark) {
-                    let styleText = await fetch(url + "/styleDark").then(r => r.text());
-                    styleText = styleText.replaceAll("http://localhost:5039", url);
-                    styleDark = JSON.parse(styleText);
-                }
-                map.setStyle(styleDark);
-                break;
-
-            case 'custom':
-                if (styleCustom) {
-                    map.setStyle(styleCustom);
-                } else {
-                    console.warn("Custom theme selected but no data is loaded. Using default.");
-                    await applyTheme('default');
-                }
-                break;
-
-            case 'default':
-            default:
-                if (!styleBright) {
-                    let styleText = await fetch(url + "/style").then(r => r.text());
-                    styleText = styleText.replaceAll("http://localhost:5039", url);
-                    styleBright = JSON.parse(styleText);
-                }
-                map.setStyle(styleBright);
-                break;
-        }
-    } catch (error) {
-        console.error(`Failed to apply theme "${themeName}":`, error);
-        // Fallback to default on any error
-        if (themeName !== 'default') await applyTheme('default');
-    }
-}
 function logOut(reason = "Your session has expired. Please log in again.") {
     showAlert("Logged Out", reason);
 
@@ -6144,137 +6096,6 @@ document.getElementById("keybindsModal").addEventListener("click", (e) => {
     }
 });
 
-document.addEventListener('DOMContentLoaded', function () {
-    const motiveSelect = document.getElementById('reportMotive');
-    if (motiveSelect) {
-        motiveSelect.addEventListener('change', function (e) {
-            // Hide all detail sections first
-            const allDetails = document.querySelectorAll('.report-detail');
-            allDetails.forEach(detail => {
-                detail.classList.add('hidden');
-            });
-
-            // Get the selected value and find the corresponding detail section
-            const selectedValue = e.target.value;
-            const detailToShow = document.getElementById(`detail-${selectedValue}`);
-
-            // If a corresponding detail section exists, show it
-            if (detailToShow) {
-                detailToShow.classList.remove('hidden');
-            }
-        });
-    }
-
-    const darkModeToggle = document.getElementById('darkModeToggle');
-    const darkModeTimerSVG = document.getElementById('darkModeTimerSVG');
-    const timerRing = document.getElementById('timer-ring');
-
-    const DARK_MODE_DURATION = 300 * 1000;
-
-    let darkModeTimer = null;
-    let isDarkModeActive = false;
-
-    const radius = timerRing.r.baseVal.value;
-    const circumference = 2 * Math.PI * radius;
-
-    timerRing.style.strokeDasharray = `${circumference} ${circumference}`;
-    timerRing.style.strokeDashoffset = circumference;
-
-    async function enableDarkMode() {
-
-        if (!map) {
-            console.error("Map object is not available.");
-            return false;
-        }
-
-        try {
-            if (styleDark) {
-                map.setStyle(styleDark);
-            } else {
-                let styleText = await fetch(url + "/styleDark").then(r => r.text());
-                styleText = styleText.replaceAll("http://localhost:5039", url);
-                const newDarkStyle = JSON.parse(styleText);
-
-                styleDark = newDarkStyle;
-                map.setStyle(styleDark);
-            }
-            map.once('load', () => {
-                console.log("Dark style loaded. Re-drawing tiles.");
-                drawCachedTilesOnMap();
-                // If you have other custom layers (like a grid), add them here too.
-            });
-            return true; 
-        } catch (error) {
-            console.error("Failed to fetch or apply dark style:", error);
-            return false; 
-        }
-    }
-
-    function disableDarkMode() {
-        if (map && styleBright) {
-            map.setStyle(styleBright);
-            map.once('load', () => {
-                console.log("Bright style loaded. Re-drawing tiles.");
-                drawCachedTilesOnMap();
-                // If you have other custom layers (like a grid), add them here too.
-            });
-        } else {
-            console.error("Map or styleBright is not available to revert style.");
-        }
-    }
-
-    async function toggleTemporaryDarkMode() {
-        if (isDarkModeActive) {
-            resetDarkMode();
-        } else {
-            await startTemporaryDarkMode();
-        }
-    }
-
-    async function startTemporaryDarkMode() {
-        const success = await enableDarkMode();
-        if (!success) return;
-
-        isDarkModeActive = true;
-
-        darkModeTimerSVG.classList.remove('hidden');
-
-        timerRing.style.transition = 'none';
-        timerRing.style.strokeDashoffset = 0;
-
-        void timerRing.getBoundingClientRect();
-
-        timerRing.style.transition = `stroke-dashoffset ${DARK_MODE_DURATION}ms linear`;
-        timerRing.style.strokeDashoffset = circumference;
-
-        map.moveLayer(pixelTileLayer.id);
-
-        darkModeTimer = setTimeout(() => {
-            resetDarkMode();
-        }, DARK_MODE_DURATION);
-    }
-
-    function resetDarkMode() {
-        if (!isDarkModeActive) return;
-
-        disableDarkMode();
-
-        darkModeTimerSVG.classList.add('hidden');
-
-        // Prepare for next time (back to empty)
-        timerRing.style.transition = 'none';
-        timerRing.style.strokeDashoffset = circumference;
-
-        clearTimeout(darkModeTimer);
-        darkModeTimer = null;
-        isDarkModeActive = false;
-        map.moveLayer(pixelTileLayer.id);
-    }
-
-
-    darkModeToggle.addEventListener('click', toggleTemporaryDarkMode);
-});
-
 dropZone.addEventListener("click", () => fileInput.click());
 
 dropZone.addEventListener("dragover", (e) => {
@@ -6340,9 +6161,11 @@ fileInput.addEventListener("change", () => {
     updateFileFeedback();
 });
 
+
 let lastEnergySourceKey = null;
 
-setInterval(() => {
+/** Recompute energy from the active source and redraw the counter. */
+function tickEnergy() {
     let timeToFullString = "0s";
     const sourceKey = getEnergySourceKey();
     const src = getActiveEnergySource();
@@ -6374,7 +6197,9 @@ setInterval(() => {
 
     lastEnergySourceKey = sourceKey;
     updateEnergyCounter(timeToFullString);
-}, 1000);
+}
+
+setInterval(tickEnergy, 1000);
 setInterval(() => {
     synchronize('full');
 }, 5000);
@@ -6647,16 +6472,6 @@ window.addEventListener('click', (event) => {
     }
 });
 
-const themePicker = document.getElementById('themePicker');
-const customThemeInput = document.getElementById('customThemeInput');
-
-themePicker.addEventListener('change', function () {
-    if (this.value === 'custom') {
-        customThemeInput.classList.remove('hidden');
-    } else {
-        customThemeInput.classList.add('hidden');
-    }
-});
 
 function toggleKeybindsModal(show) {
     const overlay = document.getElementById("keybindsModal");
