@@ -33,6 +33,7 @@
 
 
     <link href="./css/output.css" rel="stylesheet">
+    <link href="./css/userMenu.css" rel="stylesheet">
     <style>
         body {
             font-family: 'Noto Sans', sans-serif;
@@ -121,20 +122,20 @@
                 display: block !important;
             }
 
-        .image-carousel-scrollbar::-webkit-scrollbar-track {
-            background: #e5e7eb; /* Tailwind's 'bg-gray-200' */
-            border-radius: 10px;
-        }
-
-        .image-carousel-scrollbar::-webkit-scrollbar-thumb {
-            background-color: #9ca3af; /* Tailwind's 'bg-gray-400' */
-            border-radius: 10px;
-            border: 3px solid #e5e7eb; /* Creates a nice "padding" effect */
-        }
-
-            .image-carousel-scrollbar::-webkit-scrollbar-thumb:hover {
-                background-color: #6b7280; /* Tailwind's 'bg-gray-500' */
+            .image-carousel-scrollbar::-webkit-scrollbar-track {
+                background: #e5e7eb; /* Tailwind's 'bg-gray-200' */
+                border-radius: 10px;
             }
+
+            .image-carousel-scrollbar::-webkit-scrollbar-thumb {
+                background-color: #9ca3af; /* Tailwind's 'bg-gray-400' */
+                border-radius: 10px;
+                border: 3px solid #e5e7eb; /* Creates a nice "padding" effect */
+            }
+
+                .image-carousel-scrollbar::-webkit-scrollbar-thumb:hover {
+                    background-color: #6b7280; /* Tailwind's 'bg-gray-500' */
+                }
     </style>
 </head>
 
@@ -148,69 +149,469 @@
     <canvas id="ghost-canvas" class="pixel-perfect" style="display: none;"></canvas>
     <img id="placedImageCanvas" />
 
-    <!-- Hover Info -->
-    <div id="hoverInfo"
-         class="absolute top-16 left-4 bg-white rounded-xl shadow-lg p-4 w-96 transform transition-all duration-50 opacity-0 scale-95 pointer-events-none
-        portrait:left-1/2 portrait:-translate-x-1/2 portrait:w-[95%] z-10">
+    <div id="userMenuOverlay" class="um-closed hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-2 sm:p-6">
 
-        <!-- Top row: Pin / Badges / Report -->
-        <div class="grid grid-cols-3 items-center mb-3 relative z-30">
-            <div class="justify-self-start bg-white/80 rounded-md px-1">
-                <button id="favoriteBtn" onclick="toggleFavorite()" class="text-gray-400 hover:text-red-500 cursor-pointer text-2xl" title="Favorite Location">📍</button>
+        <!-- ================= VIEW 1 — INSPECT ================= -->
+        <div id="umInspect" class="um-panel relative bg-white w-full max-w-2xl max-h-[94vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+
+            <div class="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-gray-100 shrink-0">
+                <span id="umInspectTitle" class="text-sm font-semibold text-gray-500 uppercase tracking-wide">User Profile</span>
+                <div class="flex items-center gap-2">
+                    <button id="umCustomizeBtn" type="button" onclick="openCustomize(true)"
+                            class="hidden px-3 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition cursor-pointer">
+                        ✨ Customize
+                    </button>
+                    <button type="button" aria-label="Close" onclick="hidePixelUser()"
+                            class="w-9 h-9 bg-white border border-gray-200 shadow-sm rounded-full flex items-center justify-center text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition cursor-pointer">
+                        ✕
+                    </button>
+                </div>
             </div>
 
-            <div id="userBadges" class="flex items-center gap-1 justify-self-center flex-wrap px-1">
+            <div class="um-scroll overflow-y-auto px-5 pt-4 pb-5 space-y-5 flex-1">
+
+                <!-- Visual strip: PFP 1:1 + Banner 2:1 -->
+                <div id="umInspectStrip" class="um-strip relative px-1 hidden" data-strip>
+                    <div class="flex w-full shadow-sm border border-gray-200 rounded-xl bg-gray-100">
+                        <div class="relative w-1/3 aspect-square shrink-0" data-slot="pfp"></div>
+                        <div class="relative w-2/3 aspect-[2/1] shrink-0" data-slot="banner"></div>
+                    </div>
+                </div>
+
+                <!-- Identity -->
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div class="min-w-0">
+                        <h1 class="text-2xl font-bold text-gray-800 tracking-tight break-words">
+                            <span id="pixelUser"></span><span id="pixelUserId" class="text-gray-400 font-medium text-lg"></span>
+                        </h1>
+                        <p id="umGuildLine" class="hidden text-xs text-gray-500 mt-0.5"></p>
+                    </div>
+                    <div id="umGuildTagWrap" class="hidden shrink-0 max-w-full overflow-x-auto py-1">
+                        <div class="origin-left sm:origin-right scale-[0.55] sm:scale-[0.6] -my-5 -mr-16 sm:-mr-0 sm:-ml-24">
+                            <div id="guildTagContainer" class="pointer-events-none"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Badges — HIDDEN until badges are implemented. Remove `hidden` to show. -->
+                <div id="userBadgesSection" class="space-y-2">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Badges</h3>
+                    <div id="userBadges" class="flex flex-wrap items-center gap-2"></div>
+                </div>
+
+                <!-- Stats -->
+                <div id="umStats" class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div class="bg-gray-50 border border-gray-200/80 rounded-xl p-3 flex flex-col justify-between">
+                        <span class="text-xs font-medium text-gray-500">Level</span>
+                        <div class="mt-1">
+                            <span id="pixelUserLevel" class="text-xl font-bold text-blue-600"></span>
+                            <div id="umLevelBarWrap" class="hidden w-full h-1.5 bg-gray-200 rounded-full mt-1.5 overflow-hidden"><div id="umLevelBar" class="h-full bg-blue-500 rounded-full" style="width:0%"></div></div>
+                            <p id="umLevelXp" class="text-[11px] text-gray-400 mt-1"></p>
+                        </div>
+                    </div>
+                    <div id="umStatPixels" class="hidden bg-gray-50 border border-gray-200/80 rounded-xl p-3 flex flex-col justify-between">
+                        <span class="text-xs font-medium text-gray-500">Pixels Placed</span>
+                        <div class="mt-1">
+                            <span id="umPixelsPlaced" class="text-xl font-bold text-gray-800"></span>
+                            <p id="umPixelsEvent" class="hidden text-[11px] text-gray-400 mt-0.5"></p>
+                        </div>
+                    </div>
+                    <div id="umStatGuild" class="hidden bg-gray-50 border border-gray-200/80 rounded-xl p-3 flex flex-col justify-between">
+                        <span class="text-xs font-medium text-gray-500">Guild</span>
+                        <div class="mt-1">
+                            <span id="umGuildName" class="text-sm font-bold text-gray-800 leading-snug block break-words"></span>
+                            <p id="umGuildRole" class="text-[11px] text-gray-400 mt-0.5"></p>
+                        </div>
+                    </div>
+                    <div id="umStatJoined" class="hidden bg-gray-50 border border-gray-200/80 rounded-xl p-3 flex flex-col justify-between">
+                        <span class="text-xs font-medium text-gray-500">Playing For</span>
+                        <div class="mt-1">
+                            <span id="umPlayingFor" class="text-lg font-bold text-gray-800"></span>
+                            <p id="umJoinedOn" class="text-[11px] text-gray-400 mt-0.5"></p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Socials (filled by JS) -->
+                <div id="socialsContainer" class="hidden space-y-2">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Socials</h3>
+                    <div id="umSocialsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
+                </div>
+
+                <!-- Empty pixel -->
+                <div id="umEmptyState" class="hidden text-sm text-gray-500 bg-gray-50 border border-dashed border-gray-200 rounded-xl px-4 py-6 text-center">
+                    Nobody has placed this pixel yet.
+                </div>
             </div>
 
-            <div class="justify-self-end bg-white/80 rounded-md px-1">
-                <button id="buttonReport" class="text-red-500 hover:text-red-700 cursor-pointer text-2xl" title="Report" onclick="openReportForm()">🚩</button>
+            <!-- Pinned pixel footer -->
+            <div class="bg-gray-50 border-t border-gray-200 px-5 py-3.5 shrink-0">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="flex items-center justify-between sm:justify-start gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Pixel</span>
+                            <code id="pixelKey" class="text-xs font-mono font-semibold text-gray-700 bg-white border border-gray-200 px-2.5 py-1 rounded-lg"></code>
+                        </div>
+                        <button type="button" onclick="umCopy(document.getElementById('pixelKey').textContent, this)"
+                                class="inline-flex items-center gap-1 text-xs font-medium text-gray-600 bg-white border border-gray-200 hover:bg-gray-100 px-2.5 py-1 rounded-lg transition cursor-pointer">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><span>Copy</span>
+                        </button>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button id="favoriteBtn" type="button" onclick="toggleFavorite()" title="Favorite Location"
+                                class="um-pin flex-1 sm:flex-none inline-flex items-center justify-center px-3 py-2 text-sm font-medium text-gray-400 bg-white border border-gray-200 rounded-lg hover:bg-gray-100 hover:text-red-500 transition cursor-pointer">
+                            📍
+                        </button>
+                        <button id="shareLocationBtn" type="button" onclick="sharePixelLocation()"
+                                class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition cursor-pointer">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" /></svg><span>Share</span>
+                        </button>
+                        <button id="buttonReport" type="button" onclick="openReportForm()" title="Report"
+                                class="hidden inline-flex items-center justify-center gap-1 px-3 py-2 text-sm font-medium text-red-600 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition cursor-pointer">
+                            <span>🚩</span><span class="hidden sm:inline">Report</span>
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <!-- Second row: Profile and Banner Image -->
-        <div id="hoverVisuals" class="flex w-[calc(100%+2rem)] -mt-2 -mx-4 mb-4 overflow-hidden bg-gray-200 relative z-0">
+        <!-- ================= VIEW 2 — CUSTOMIZE (own profile) ================= -->
+        <div id="umCustomize" class="um-panel hidden relative bg-white w-full max-w-2xl max-h-[94vh] rounded-2xl shadow-2xl flex-col overflow-hidden">
 
-            <div class="w-1/3 aspect-square relative bg-white">
-                <img id="hoverProfileImg"
-                     alt="Profile"
-                     class="w-full h-full object-cover hidden pixel-perfect">
+            <div class="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-gray-100 shrink-0">
+                <div class="flex items-center gap-2">
+                    <button id="umCzBack" type="button" onclick="showUserMenuView('inspect')" aria-label="Back"
+                            class="hidden w-8 h-8 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-100 cursor-pointer">
+                        ←
+                    </button>
+                    <span class="text-sm font-semibold text-gray-500 uppercase tracking-wide">Customize Profile</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span class="text-sm font-bold text-amber-600 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">★ <span data-stars-balance>0</span></span>
+                    <button type="button" aria-label="Close" onclick="hidePixelUser()"
+                            class="w-9 h-9 bg-white border border-gray-200 shadow-sm rounded-full flex items-center justify-center text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition cursor-pointer">
+                        ✕
+                    </button>
+                </div>
             </div>
 
-            <div class="w-2/3 aspect-[2/1] relative bg-white">
-                <img id="hoverBannerImg"
-                     alt="Banner"
-                     class="w-full h-full object-cover hidden pixel-perfect">
+            <div class="um-scroll overflow-y-auto px-5 pt-4 pb-5 space-y-6 flex-1">
+
+                <!-- Live preview -->
+                <div id="umCustomizeStrip" class="um-strip relative px-1" data-strip>
+                    <div class="flex w-full shadow-sm border border-gray-200 rounded-xl bg-gray-100">
+                        <div class="relative w-1/3 aspect-square shrink-0" data-slot="pfp"></div>
+                        <div class="relative w-2/3 aspect-[2/1] shrink-0" data-slot="banner"></div>
+                    </div>
+                </div>
+
+                <section class="space-y-3">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Profile Picture</h3>
+                    <div>
+                        <p class="text-sm font-semibold text-gray-700 mb-2">Decoration</p>
+                        <div class="flex flex-wrap gap-2.5" data-picker="pfpDeco"></div>
+                    </div>
+                    <div>
+                        <p class="text-sm font-semibold text-gray-700 mb-2">Effect</p>
+                        <div class="flex flex-wrap gap-2.5" data-picker="pfpFx"></div>
+                    </div>
+                </section>
+
+                <section class="space-y-3">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Banner</h3>
+                    <div>
+                        <p class="text-sm font-semibold text-gray-700 mb-2">Decoration</p>
+                        <div class="flex flex-wrap gap-2.5" data-picker="bannerDeco"></div>
+                    </div>
+                    <div>
+                        <p class="text-sm font-semibold text-gray-700 mb-2">Effect</p>
+                        <div class="flex flex-wrap gap-2.5" data-picker="bannerFx"></div>
+                    </div>
+                </section>
+
+                <!-- Badges picker — HIDDEN until badges are implemented -->
+                <section id="umCzBadges" class="hidden space-y-3">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Badges</h3>
+                </section>
+            </div>
+
+            <div class="bg-gray-50 border-t border-gray-200 px-5 py-3.5 shrink-0 flex items-center justify-between gap-3">
+                <span id="umCzHint" class="text-xs text-gray-400">Locked items can be previewed before you buy them</span>
+                <div class="flex gap-2 ml-auto shrink-0">
+                    <button type="button" onclick="resetCustomizations()" class="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-100 transition cursor-pointer">Reset</button>
+                    <button id="umCzSave" type="button" onclick="saveCustomizations()" class="px-4 py-2 text-sm font-medium bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition cursor-pointer disabled:bg-gray-300 disabled:cursor-not-allowed">Save Changes</button>
+                </div>
             </div>
         </div>
+    </div>
 
+    <!-- ================= CHRISTMAS EVENT MODAL ================= -->
+    <div id="christmasModal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-2 sm:p-6">
 
-        <!-- Third row: Username + Guild Tag -->
-        <div class="flex flex-wrap items-center justify-start gap-2 min-w-0 relative z-20">
-            <h2 id="pixelUser" class="font-semibold text-gray-800 truncate z-30 relative bg-white/80 px-1 rounded-md">
-            </h2>
-            <div id="guildTagContainer" class="relative z-0 pointer-events-none overflow-visible flex-shrink-0">
+        <div class="relative bg-white w-full max-w-4xl max-h-[94vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+
+            <!-- Header -->
+            <div class="relative bg-[#132645] text-white px-5 sm:px-6 py-4 shrink-0 overflow-hidden">
+                <!-- Decorative flakes (static) -->
+                <div class="pointer-events-none select-none absolute inset-0 text-white/10" aria-hidden="true">
+                    <span class="absolute top-1 left-[8%] text-2xl">❄</span>
+                    <span class="absolute top-6 left-[30%] text-sm">❄</span>
+                    <span class="absolute -top-1 left-[52%] text-lg">❄</span>
+                    <span class="absolute top-7 left-[68%] text-3xl">❄</span>
+                    <span class="absolute top-0 left-[84%] text-sm">❄</span>
+                </div>
+
+                <div class="relative flex items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <span class="text-[11px] font-semibold uppercase tracking-widest text-sky-200/80">Winter Event · All of December</span>
+                        <h2 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">❄️ The Christmas Canvas 🎄</h2>
+                        <p class="text-sm text-sky-100/80 mt-1">
+                            A new decoration layer, falling stars, a winter theme and profile cosmetics. Here's what changed.
+                        </p>
+                    </div>
+                    <button type="button" onclick="hideChristmasModal();" aria-label="Close"
+                            class="shrink-0 w-9 h-9 bg-white/10 border border-white/20 rounded-full flex items-center justify-center text-white/80 hover:text-white hover:bg-white/20 transition cursor-pointer">
+                        ✕
+                    </button>
+                </div>
             </div>
-        </div>
 
-        <!-- Socials + Level -->
-        <div id="socialsContainer" class="grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-gray-700 mt-3 hidden relative z-30 px-2 py-1">
-            <span id="pixelUserLevel" class="hidden text-sm font-bold text-blue-600 bg-blue-100/80 px-1.5 py-0.5 rounded-full w-fit bg-white/80 rounded-md"></span>
+            <!-- Body -->
+            <div class="overflow-y-auto px-5 sm:px-6 pt-5 pb-6 space-y-6 flex-1 text-sm text-gray-700">
 
-            <p id="xUserContainer" class="hidden truncate bg-white/80 rounded-md"><span class="font-medium">X:</span> <span id="pixelUserX"></span></p>
-            <p id="redditUserContainer" class="hidden truncate bg-white/80 rounded-md"><span class="font-medium">Reddit:</span> <span id="pixelUserReddit"></span></p>
-            <p id="discordUserContainer" class="hidden truncate bg-white/80 rounded-md"><span class="font-medium">Discord:</span> <span id="pixelUserDiscord"></span></p>
-        </div>
+                <!-- 1. Decoration Layer -->
+                <section class="space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-red-50 border border-red-100 flex items-center justify-center">🎨</span>
+                        <h3 class="text-base font-semibold text-gray-800">The Decoration Layer</h3>
+                    </div>
+                    <p>
+                        There's a <strong>second layer</strong> on top of the map for this event. Go ahead and paint
+                        decorations over existing art: lights, hats, snow, garlands. It has its <strong>own energy and recharge</strong>,
+                        so it doesn't use the energy you have for normal painting.
+                    </p>
 
-        <!-- Pixel Key -->
-        <div class="text-center mt-3 relative z-30 bg-white/80 rounded-md inline-block px-2 py-1">
-            <span id="pixelKey" class="text-xs text-gray-500 font-mono"></span>
-        </div>
+                    <!-- Column widths match image widths (281 / 538) so both images end up about the same height -->
+                    <div class="grid md:grid-cols-[281fr_538fr] gap-4 items-start">
+                        <!-- 281x144 -->
+                        <figure class="space-y-1.5">
+                            <img src="/img/guides/christmas/layer-selection.png" alt="Layer selection menu" loading="lazy"
+                                 width="281" height="144" class="w-full max-w-[281px] h-auto rounded-lg border border-gray-200 bg-gray-50">
+                            <figcaption class="text-xs text-gray-500">
+                                <strong class="text-gray-700">Show / hide layers:</strong> open the layer menu and check or uncheck each one. Hide the event layer to see the map as usual.
+                            </figcaption>
+                        </figure>
+                        <!-- 538x285 -->
+                        <figure class="space-y-1.5">
+                            <img src="/img/guides/christmas/changing-layers.png" alt="Layer switch in paint controls" loading="lazy"
+                                 width="538" height="285" class="w-full max-w-[538px] h-auto rounded-lg border border-gray-200 bg-gray-50">
+                            <figcaption class="text-xs text-gray-500">
+                                <strong class="text-gray-700">Choose where you paint:</strong> switch the active layer from the paint controls.
+                            </figcaption>
+                        </figure>
+                    </div>
 
-        <!-- Share Button -->
-        <div class="mt-3 relative z-30 bg-white/80 rounded-lg">
-            <button id="shareLocationBtn" onclick="sharePixelLocation()" class="w-full bg-blue-500 text-white py-2 px-4 rounded-lg hover:bg-blue-600 transition-colors flex items-center justify-center gap-2 cursor-pointer">
-                Share Location
-            </button>
+                    <div class="bg-gray-50 border border-gray-200/80 rounded-xl p-3.5 space-y-1.5 text-[13px]">
+                        <p><strong class="text-gray-800">Same rules apply.</strong> Decorations count as lighter edits to the art underneath. A full art piece made on this layer is protected like any normal piece in this layer.</p>
+                        <p><strong class="text-gray-800">Kept separate.</strong> Event pixels don't count toward your normal pixel count or experience.</p>
+                    </div>
+                </section>
+
+                <hr class="border-gray-100">
+
+                <!-- 2. Snowfall & Stars (full width, horizontal) -->
+                <section class="space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-sky-50 border border-sky-100 flex items-center justify-center">⭐</span>
+                        <h3 class="text-base font-semibold text-gray-800">Snowfall &amp; Stars</h3>
+                    </div>
+                    <div class="grid md:grid-cols-[1.15fr_1fr] gap-x-6 gap-y-3 items-center">
+                        <p>
+                            A winter wind now blows snow across the screen, sometimes carrying candy canes and gifts.
+                            Every so often a <strong>star</strong> drifts by. <strong>Click it to collect it.</strong>
+                            Stars are the currency for event cosmetics.
+                        </p>
+                        <div class="space-y-2.5">
+                            <!-- 69x70 -->
+                            <div class="flex items-center gap-3">
+                                <img src="/img/guides/christmas/star.png" alt="A falling star" loading="lazy"
+                                     width="69" height="70" class="shrink-0 rounded-lg border border-gray-200 bg-gray-50">
+                                <p class="text-xs text-gray-500"><strong class="text-gray-700">Catch these!</strong> They're easy to miss among the snowflakes.</p>
+                            </div>
+                            <!-- 56x49 -->
+                            <div class="flex items-center gap-3">
+                                <div class="w-[69px] shrink-0 flex justify-center">
+                                    <img src="/img/guides/christmas/overlay-toggle.png" alt="Snow overlay toggle" loading="lazy"
+                                         width="56" height="49" class="rounded-lg border border-gray-200 bg-gray-50">
+                                </div>
+                                <p class="text-xs text-gray-500">This button turns off the snow, wind and vignette. <span class="text-red-600 font-medium">Stars stop falling too.</span></p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <hr class="border-gray-100">
+
+                <!-- 3. Themes (full width: text + small steps left, big settings image right) -->
+                <section class="space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-sky-50 border border-sky-100 flex items-center justify-center">🌨️</span>
+                        <h3 class="text-base font-semibold text-gray-800">Winter Theme &amp; Dual Themes</h3>
+                    </div>
+                    <div class="grid md:grid-cols-2 gap-x-6 gap-y-4 items-start">
+                        <div class="space-y-3">
+                            <p>
+                                There's a new wintery map theme. You can now pick a <strong>primary</strong> and a
+                                <strong>secondary</strong> theme. The old dark mode button switches between the two.
+                            </p>
+                            <!-- Steps 1–2: 246x145 + 225x90 -->
+                            <div class="grid grid-cols-2 gap-3 items-end">
+                                <figure class="space-y-1">
+                                    <img src="/img/guides/christmas/user-menu.png" alt="User menu" loading="lazy"
+                                         width="246" height="145" class="w-full max-w-[246px] h-auto rounded-lg border border-gray-200 bg-gray-50">
+                                    <figcaption class="text-xs text-gray-500"><span class="font-semibold text-gray-700">1.</span> Open your menu</figcaption>
+                                </figure>
+                                <figure class="space-y-1">
+                                    <img src="/img/guides/christmas/user-config.png" alt="Settings cog" loading="lazy"
+                                         width="225" height="90" class="w-full max-w-[225px] h-auto rounded-lg border border-gray-200 bg-gray-50">
+                                    <figcaption class="text-xs text-gray-500"><span class="font-semibold text-gray-700">2.</span> Click the ⚙️ cog in your profile</figcaption>
+                                </figure>
+                            </div>
+                        </div>
+                        <div class="space-y-3">
+                            <!-- Step 3: 444x242 -->
+                            <figure class="space-y-1">
+                                <img src="/img/guides/christmas/themes-settings.png" alt="Theme settings" loading="lazy"
+                                     width="444" height="242" class="w-full max-w-[444px] h-auto rounded-lg border border-gray-200 bg-gray-50">
+                                <figcaption class="text-xs text-gray-500"><span class="font-semibold text-gray-700">3.</span> Pick your primary and secondary themes</figcaption>
+                            </figure>
+                            <!-- Step 4: 55x50 -->
+                            <div class="flex items-center gap-3">
+                                <img src="/img/guides/christmas/toggle-theme-button.png" alt="Theme toggle button" loading="lazy"
+                                     width="55" height="50" class="shrink-0 rounded-lg border border-gray-200 bg-gray-50">
+                                <p class="text-xs text-gray-500"><span class="font-semibold text-gray-700">4.</span> Switch between them anytime with this button</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <hr class="border-gray-100">
+
+                <!-- 4. Cosmetics -->
+                <section class="space-y-4">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-red-50 border border-red-100 flex items-center justify-center">✨</span>
+                        <h3 class="text-base font-semibold text-gray-800">Profile Cosmetics</h3>
+                    </div>
+                    <div class="grid md:grid-cols-[1fr_1.15fr] gap-5 items-center">
+                        <div class="space-y-2">
+                            <p>Decorate your <strong>profile picture and banner</strong> with event cosmetics. You can unlock them in three ways:</p>
+                            <ul class="space-y-1.5 pl-1">
+                                <li>⭐ <strong>Stars</strong> you collect from the snowfall</li>
+                                <li>📅 <strong>Days active</strong> during the event</li>
+                                <li>🎨 <strong>Pixels placed</strong> on the event layer</li>
+                            </ul>
+                            <p class="text-[13px] text-gray-500">The shop shows what each item needs. You can buy cosmetics anytime, but they only show once you've unlocked your pfp or banner.</p>
+                            <p class="text-[13px] text-gray-500">
+                                Have an idea for a cosmetic? Suggest it on our
+                                <a href="https://discord.gg/fjtkhgQdpu" target="_blank" rel="noopener" class="text-blue-600 underline hover:text-blue-800 font-medium">Discord</a>
+                                or through modmail.
+                            </p>
+                        </div>
+                        <!-- 644x443 -->
+                        <figure class="space-y-1">
+                            <img src="/img/guides/christmas/customization.png" alt="Customization preview" loading="lazy"
+                                 width="644" height="443" class="w-full h-auto rounded-xl border border-gray-200 bg-gray-50">
+                            <figcaption class="text-xs text-gray-500">Preview &amp; equip with ✨ Customize</figcaption>
+                        </figure>
+                    </div>
+                    <!-- 854x397, full width -->
+                    <figure class="space-y-1">
+                        <img src="/img/guides/christmas/cosmetics.png" alt="Cosmetics shop" loading="lazy"
+                             width="854" height="397" class="w-full max-w-[854px] h-auto mx-auto rounded-xl border border-gray-200 bg-gray-50">
+                        <figcaption class="text-sm text-gray-700"> <strong>Open your profile to buy them</strong> in the cosmetics shop.</figcaption>
+                    </figure>
+                </section>
+
+                <hr class="border-gray-100">
+
+                <!-- 5. Inspect (full width: steps left, profile screenshot right) -->
+                <section class="space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-sky-50 border border-sky-100 flex items-center justify-center">🔍</span>
+                        <h3 class="text-base font-semibold text-gray-800">Who Decorated That</h3>
+                    </div>
+                    <div class="grid md:grid-cols-[1fr_auto] gap-x-6 gap-y-4 items-center">
+                        <div class="space-y-3">
+                            <p>Like any pixel, you can see who placed a decoration.</p>
+                            <!-- 245x51 -->
+                            <figure class="space-y-1">
+                                <img src="/img/guides/christmas/tools.png" alt="Tools dropdown" loading="lazy"
+                                     width="245" height="51" class="max-w-full h-auto rounded-lg border border-gray-200 bg-gray-50">
+                                <figcaption class="text-xs text-gray-500"><span class="font-semibold text-gray-700">1.</span> Open the tools menu at the top left</figcaption>
+                            </figure>
+                            <!-- 47x50 -->
+                            <div class="flex items-center gap-3">
+                                <div class="w-[53px] shrink-0 flex justify-center">
+                                    <img src="/img/guides/christmas/inspect-tool.png" alt="Inspect tool" loading="lazy"
+                                         width="47" height="50" class="rounded-lg border border-gray-200 bg-gray-50">
+                                </div>
+                                <p class="text-xs text-gray-500"><span class="font-semibold text-gray-700">2.</span> Switch to <strong class="text-gray-700">Inspect</strong> and click any pixel</p>
+                            </div>
+                            <div class="bg-gray-50 border border-gray-200/80 rounded-xl p-3 text-xs text-gray-500">
+                                <span class="font-semibold text-gray-700">3.</span>
+                                <strong class="text-gray-700">New:</strong> clicking a pixel now opens the painter's <strong class="text-gray-700">full profile</strong>.
+                                You'll see their decorations and socials, and you can share, pin or report the pixel.
+                            </div>
+                            <!-- 53x46 -->
+                            <div class="flex items-center gap-3">
+                                <img src="/img/guides/christmas/paint-tool.png" alt="Paint tool" loading="lazy"
+                                     width="53" height="46" class="shrink-0 rounded-lg border border-gray-200 bg-gray-50">
+                                <p class="text-xs text-gray-500"><span class="font-semibold text-gray-700">4.</span> Switch back to <strong class="text-gray-700">Paint</strong> when you're done</p>
+                            </div>
+                        </div>
+                        <!-- 678x848, shown reduced -->
+                        <figure class="space-y-1 justify-self-center">
+                            <img src="/img/guides/christmas/user-profile.png" alt="A user's profile opened from a pixel" loading="lazy"
+                                 width="678" height="848" class="w-[240px] max-w-full h-auto rounded-xl border border-gray-200 bg-gray-50">
+                            <figcaption class="text-xs text-gray-500 text-center">A painter's profile</figcaption>
+                        </figure>
+                    </div>
+                </section>
+
+                <hr class="border-gray-100">
+
+                <!-- 6. Mobile (full width: text left, screenshot right) -->
+                <section class="space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-sky-50 border border-sky-100 flex items-center justify-center">📱</span>
+                        <h3 class="text-base font-semibold text-gray-800">On Mobile</h3>
+                    </div>
+                    <div class="grid md:grid-cols-[1fr_auto] gap-x-6 gap-y-3 items-center">
+                        <p>You can now <strong>minimize the bottom controls</strong> for more screen space. This hides the palette and a few extras, you can tap the circled button to expand it again.</p>
+                        <!-- 391x262 -->
+                        <img src="/img/guides/christmas/mobile-minimized.png" alt="Minimized mobile controls" loading="lazy"
+                             width="391" height="262" class="w-full md:w-[340px] max-w-[391px] h-auto rounded-xl border border-gray-200 bg-gray-50">
+                    </div>
+                </section>
+
+                <!-- After the event -->
+                <div class="bg-[#132645]/5 border border-[#132645]/15 rounded-xl p-4 text-[13px] space-y-1">
+                    <h4 class="font-semibold text-[#132645]">When December ends</h4>
+                    <p>
+                        The event layer becomes <strong>read-only</strong> and is hidden by default. You can turn it back on in your settings to view it.
+                        Your cosmetics, themes and the interface changes stay.
+                    </p>
+                </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="bg-gray-50 border-t border-gray-200 px-5 sm:px-6 py-3.5 shrink-0 flex justify-end">
+                <button type="button" onclick="hideChristmasModal();" c
+                        class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition cursor-pointer">
+                    🎄 Start Decorating
+                </button>
+            </div>
         </div>
     </div>
 
@@ -281,7 +682,7 @@
 
     <!-- Controls -->
     <div class="w-full">
-        <div id="controls-left" class="absolute top-4 left-4 z-20 flex flex-row gap-2">
+        <div id="controls-left" class="absolute top-4 left-4 z-10 flex flex-row gap-2">
 
             <div class="relative">
                 <button id="menuGroupBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Menus">📄</button>
@@ -301,7 +702,7 @@
                 <div id="toolsGroupDropdown" class="dropdown-menu hidden absolute left-0 mt-2 flex flex-col gap-2 opacity-0 scale-95 transition-all duration-150 ease-out">
                     <button id="togglePrimaryModeBtn" onclick="togglePrimaryMode()" title="Switch to Inspect Mode"
                             class="w-10 h-10 bg-white text-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer">
-                        🎨
+                        🔍
                     </button>
 
                     <button id="toggleBrushModeBtn" onclick="toggleBrushMode()" title="Switch to Erase"
@@ -416,6 +817,7 @@
                 </button>
             </div>
         </div>
+        <button id="christmasHelpBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer font-semibold text-gray-700" title="Christmas Event Guide">?</button>
         <button id="findArtBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Find Random Art" onclick="FindRandomArt()">🎲</button>
         <button id="toggleView" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer hidden" title="Toggle World View">🌎</button>
 
@@ -1664,9 +2066,17 @@
                             </div>
                             <div class="flex items-center justify-between p-2">
                                 <label for="keybind-lineModifier" class="text-gray-600">Dragging mode</label>
-                                <select id="keybind-lineModifier" class="w-28 border border-gray-300 rounded-md px-2 py-1 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none">
-                                    <option value="0">Shift</option>
-                                    <option value="1">Space</option>
+                                <select id="keybind-lineModifier" class="w-40 border border-gray-300 rounded-md px-2 py-1 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                    <option value="0">Shift to Drag Paint</option>
+                                    <option value="1">Space to Drag Paint</option>
+                                    <option value="2">Always Drag</option>
+                                </select>
+                            </div>
+                            <div class="flex items-center justify-between p-2">
+                                <label for="keybind-paintInput" class="text-gray-600">Painting mode</label>
+                                <select id="keybind-paintInput" class="w-40 border border-gray-300 rounded-md px-2 py-1 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                    <option value="0">Click to paint</option>
+                                    <option value="1">Space to paint</option>
                                 </select>
                             </div>
                         </div>
@@ -2530,7 +2940,8 @@
                 <div class="flex gap-4 portrait:flex-col">
 
                     <div class="w-2/3 portrait:w-full">
-                        <div id="userColorsContainer" class="flex flex-wrap items-start gap-2">
+                        <div id="userColorsContainer"
+                             class="flex flex-wrap content-start items-start gap-2 max-h-40 overflow-y-auto overscroll-contain pr-1">
                         </div>
 
                         <div class="mt-4">
@@ -2690,6 +3101,28 @@
                     </div>
 
                 </div>
+
+                <hr>
+                <section id="decorationShopSection" class="space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <h2 class="text-2xl font-semibold text-gray-800">❄️ Holiday Shop</h2>
+                        <button type="button" onclick="openCustomize(false)"
+                                class="px-4 py-2 text-sm font-medium text-blue-600 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition cursor-pointer">
+                            ✨ Customize Profile
+                        </button>
+                    </div>
+
+                    <!-- Stars balance -->
+                    <div class="p-4 rounded-xl shadow flex items-center justify-between gap-4 bg-gradient-to-r from-amber-50 to-yellow-100 border border-amber-200">
+                        <div>
+                            <div class="text-lg font-semibold text-amber-700">★ <span data-stars-balance>0</span> Stars</div>
+                            <div class="text-sm text-amber-700/70">Catch falling stars during the event to earn more. <span id="starsClaimedText"></span></div>
+                        </div>
+                        <span class="text-4xl select-none" aria-hidden="true">⭐</span>
+                    </div>
+
+                    <div id="decorationShop" class="space-y-5"></div>
+                </section>
             </section>
         </div>
     </div>
@@ -2745,12 +3178,14 @@
 
     <!-- Bottom Controls -->
     <div id="bottomControls" class="absolute bottom-4 left-1/2 -translate-x-1/2 w-[95%] md:w-[35%] z-10">
-        <div id="bottomPanel" class="bg-white z-10 shadow-lg rounded-2xl p-4 flex flex-col items-center gap-4 w-full">
+
+        <!-- ===================== DESKTOP PANEL ===================== -->
+        <div id="bottomPanel" class="hidden md:flex bg-white shadow-lg rounded-2xl p-4 flex-col items-center gap-4 w-full">
 
             <div class="w-full flex items-center justify-between gap-3">
 
                 <div class="flex items-center gap-3">
-                    <span id="hexDisplay" class="font-mono text-gray-500 text-sm w-20 bg-gray-100 rounded-md p-2 text-center hidden md:inline-block">
+                    <span id="hexDisplay" class="font-mono text-gray-500 text-sm w-20 bg-gray-100 rounded-md p-2 text-center inline-block">
                         -------
                     </span>
                     <button id="sortBtn" onclick="sortAndSetColors()" title="Sort Colors" class="text-xl leading-none p-1.5 rounded-md hover:bg-gray-200 transition cursor-pointer portrait:hidden">
@@ -2758,38 +3193,14 @@
                     </button>
                 </div>
 
-                <div class="flex-grow md:flex-grow-0 flex items-center justify-center gap-2 md:gap-4">
-
-                    <div class="flex items-center gap-2 md:hidden">
-
-                        <!--<button id="togglePrimaryModeBtn_Bottom" onclick="togglePrimaryMode()" title="Switch to Inspect Mode"
-                                class="w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
-                            🎨
-                        </button>-->
-                        <button id="toggleEyedropper_Bottom" onclick="toggleEyedropperMode()" title="Enable Eyedropper"
-                                class="w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
-                            💉
-                        </button>
-
-
-                        <button id="toggleBrushModeBtn_Bottom" onclick="toggleBrushMode()" title="Switch to Erase"
-                                class="w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
-                            🖌️
-                        </button>
-
-                        <button id="shiftLockBtn_Bottom" onclick="toggleShiftDown()" title="Enable Shift Lock"
-                                class="w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
-                            🔓
-                        </button>
-                    </div>
-
+                <div class="flex items-center justify-center gap-4">
                     <button id="commitBtn"
                             onclick="placePixels()" title="Log in with Google to paint"
-                            class="flex-grow px-4 py-2 bg-blue-500 text-white rounded-lg shadow hover:bg-blue-600 transition disabled:bg-gray-400 disabled:cursor-not-allowed disabled:text-gray-200 cursor-pointer md:w-auto">
+                            class="px-4 py-2 bg-blue-500 text-white rounded-lg shadow hover:bg-blue-600 transition disabled:bg-gray-400 disabled:cursor-not-allowed disabled:text-gray-200 cursor-pointer">
                         Paint (0)
                     </button>
 
-                    <div id="maxChargeTimer" class="text-gray-600 font-medium text-sm whitespace-nowrap hidden md:inline-block">
+                    <div id="maxChargeTimer" class="text-gray-600 font-medium text-sm whitespace-nowrap">
                         Max Charge: 0s
                     </div>
                 </div>
@@ -2805,14 +3216,74 @@
                      class="flex items-center gap-2 overflow-x-auto"></div>
             </div>
 
+            <!-- Lives here on desktop; moved into #mobileColorsDrawer on mobile -->
             <div class="control-container-colors w-full max-h-32 md:max-h-48 overflow-y-auto">
             </div>
+        </div>
+
+        <!-- ===================== MOBILE PANEL ===================== -->
+        <div id="mobilePanel" class="md:hidden bg-white shadow-lg rounded-2xl px-2.5 pt-1.5 pb-2.5 flex flex-col gap-1.5 w-full">
+
+            <!-- Top strip: energy | layer switch | colors toggle -->
+            <div class="flex items-center gap-2 h-7 pl-1">
+                <div class="shrink-0 flex items-center gap-1 text-xs font-medium text-gray-600 whitespace-nowrap tabular-nums">
+                    <span aria-hidden="true">⚡</span>
+                    <span id="currentEnergyDisplayMobile">60/60 24s</span>
+                </div>
+
+                <!-- Filled by renderPaintLayerBar(); hidden when there are no events -->
+                <div id="paintLayerOptionsMobile" role="radiogroup" aria-label="Paint layer"
+                     class="hidden flex-1 min-w-0 flex items-center justify-center gap-1 overflow-x-auto [scrollbar-width:none]"></div>
+
+                <button id="mobileColorsToggle" onclick="toggleMobileColors()"
+                        aria-expanded="false" aria-controls="mobileColorsDrawer" title="Show colors"
+                        class="shrink-0 ml-auto flex items-center gap-1.5 h-7 pl-1.5 pr-2 rounded-full bg-gray-100 text-xs font-medium text-gray-600 active:bg-gray-200 cursor-pointer">
+                    <span id="mobileColorSwatch" class="w-3.5 h-3.5 rounded-full ring-1 ring-black/10 bg-gray-300"></span>
+                    Colors
+                    <svg data-chevron class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M3 7.5 6 4.5 9 7.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Main row: tools + paint -->
+            <div class="flex items-center gap-1.5">
+                <button id="togglePrimaryModeBtn_Bottom" onclick="togglePrimaryMode()" title="Switch to Inspect Mode"
+                        class="shrink-0 w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
+                    🔍
+                </button>
+
+                <span class="shrink-0 w-px h-6 bg-gray-200" aria-hidden="true"></span>
+
+                <button id="toggleEyedropper_Bottom" onclick="toggleEyedropperMode()" title="Enable Eyedropper"
+                        class="shrink-0 w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
+                    💉
+                </button>
+
+                <button id="toggleBrushModeBtn_Bottom" onclick="toggleBrushMode()" title="Switch to Erase"
+                        class="shrink-0 w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
+                    🖌️
+                </button>
+
+                <button id="shiftLockBtn_Bottom" onclick="toggleShiftDown()" title="Enable Shift Lock"
+                        class="shrink-0 w-10 h-10 bg-gray-100 text-gray-700 shadow-sm rounded-full flex items-center justify-center hover:bg-gray-200 cursor-pointer">
+                    🔓
+                </button>
+
+                <button id="commitBtnMobile" onclick="placePixels()" title="Log in with Google to paint" disabled
+                        class="flex-grow min-w-[4.5rem] h-10 px-3 bg-blue-500 text-white font-semibold tabular-nums rounded-xl shadow active:bg-blue-600 transition disabled:bg-gray-300 disabled:text-gray-100 disabled:shadow-none disabled:cursor-not-allowed cursor-pointer">
+                    Paint
+                </button>
+            </div>
+
+            <!-- Expanded area: the color grid is moved in here -->
+            <div id="mobileColorsDrawer" class="hidden w-full border-t border-gray-100 pt-2"></div>
         </div>
     </div>
 
     <!-- Painting Button -->
     <div id="resumePaintingControl"
-         class="fixed bottom-10 left-1/2 transform -translate-x-1/2 z-50 pointer-events-none hidden">
+         class="fixed bottom-10 left-1/2 transform -translate-x-1/2 z-10 pointer-events-none hidden">
         <button onclick="returnToPainting()"
                 class="pointer-events-auto cursor-pointer flex items-center gap-2 bg-white text-blue-600 border border-blue-600 py-3 px-6 rounded-full shadow-lg hover:bg-blue-50 hover:scale-105 transition-all duration-200 ease-in-out font-medium">
             <span class="text-xl">🎨</span>
@@ -3949,10 +4420,13 @@
     <script src="./js/ditherer.js?c=1"></script>
     <script src="./js/ghost.js?c=2"></script>
     <script src="./js/userProfile.js?c=5"></script>
+    <script src="./js/userMenu.js?c=1"></script>
     <script src="./js/image-slots.js?c=1"></script>
     <script src="./js/eventLayer.js?c=1"></script>
     <script src="./js/event-layers-gui.js?c=1"></script>
     <script src="./js/index.js?c=4"></script>
+    <script src="./js/keybinds.js?c=1"></script>
+    <script src="./js/mobile-controls.js?c=4"></script>
     <script src="./js/event-layers.js?c=1"></script>
     <script src="./js/reports.js?c=1"></script>
     <script src="./js/brushEditor.js?c=1"></script>

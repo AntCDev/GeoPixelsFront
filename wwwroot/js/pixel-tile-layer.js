@@ -349,4 +349,87 @@ class PixelTileLayer {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, HOLE_TEXEL);
         }
     }
+
+    readTile(tileKey) {
+        const gl = this.gl;
+        const e = this.tiles.get(tileKey);
+        if (!gl || !e || !e.w || !e.h) return null;
+
+        const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, e.tex, 0);
+
+        let data = null;
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+            data = new Uint8Array(e.w * e.h * 4);
+            gl.readPixels(0, 0, e.w, e.h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        }
+
+        // put MapLibre's state back exactly how we found it
+        gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
+        gl.deleteFramebuffer(fb);
+
+        return data && {
+            data, w: e.w, h: e.h,
+            west: e.west, east: e.east, south: e.south, north: e.north
+        };
+    }
+
+    /**
+     * Upload a tile from raw PREMULTIPLIED RGBA bytes (e.g. the output of readTile).
+     * The premultiply flag stays off on purpose: the data is already premultiplied.
+     */
+    setTileRaw(tileKey, pixels, w, h, lngLatCorners) {
+        const gl = this.gl;
+        if (!gl) return;
+
+        let entry = this.tiles.get(tileKey);
+        if (!entry) {
+            entry = { tex: gl.createTexture(), w: 0, h: 0 };
+            this.tiles.set(tileKey, entry);
+        }
+
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+
+        entry.w = w;
+        entry.h = h;
+        entry.key = tileKey;
+        this._setGeometry(entry, lngLatCorners);
+
+        if (this.map) this.map.triggerRepaint();
+    }
+
+    /** Shared geometry code. In setTile(), replace everything from
+     *  "// geometry" down to the end of the entry.verts array with:
+     *      this._setGeometry(entry, lngLatCorners);                      */
+    _setGeometry(entry, lngLatCorners) {
+        let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+        for (const [lng, lat] of lngLatCorners) {
+            west = Math.min(west, lng); east = Math.max(east, lng);
+            south = Math.min(south, lat); north = Math.max(north, lat);
+        }
+        entry.west = west; entry.east = east; entry.south = south; entry.north = north;
+
+        const M = maplibregl.MercatorCoordinate;
+        const a = M.fromLngLat({ lng: west, lat: north });
+        const b = M.fromLngLat({ lng: east, lat: south });
+        entry.ox = a.x;
+        entry.oy = a.y;
+        entry.sx = b.x - a.x;
+        entry.sy = b.y - a.y;
+
+        entry.verts = new Float32Array([
+            0, 0, 0, 1,
+            0, 1, 0, 0,
+            1, 0, 1, 1,
+            1, 1, 1, 0
+        ]);
+    }
 }

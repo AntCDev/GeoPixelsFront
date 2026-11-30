@@ -224,35 +224,51 @@ function refreshEventGui() {
 
 function renderPaintLayerBar() {
     const bar = document.getElementById('paintLayerBar');
-    const list = document.getElementById('paintLayerOptions');
-    const panel = document.getElementById('bottomPanel');
-    if (!bar || !list) return;
+    const lists = [
+        { el: document.getElementById('paintLayerOptions'), compact: false },
+        { el: document.getElementById('paintLayerOptionsMobile'), compact: true },
+    ].filter(l => l.el);
+    if (!lists.length) return;
 
     const events = getPaintableEvents();
     const paint = currentPaintId();
+    const hasEvents = events.length > 0;
 
-    bar.classList.toggle('hidden', events.length === 0);
-    if (panel) {
-        // Green outline on the whole panel while painting on an event layer.
+    if (bar) bar.classList.toggle('hidden', !hasEvents);
+
+    // Green outline on the whole panel (desktop + mobile) while painting on an event layer.
+    for (const id of ['bottomPanel', 'mobilePanel']) {
+        const panel = document.getElementById(id);
+        if (!panel) continue;
         panel.classList.toggle('ring-2', paint !== 0);
         panel.classList.toggle('ring-emerald-500', paint !== 0);
     }
 
-    list.replaceChildren();
-    for (const ev of [{ id: 0, name: 'World' }, ...events]) {
-        const on = ev.id === paint;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'px-3 py-1 rounded-full text-sm whitespace-nowrap transition cursor-pointer ' +
-            (on
-                ? (ev.id === 0 ? 'bg-blue-500 text-white shadow' : 'bg-emerald-600 text-white shadow')
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200');
-        btn.textContent = ev.name; // textContent: names come from the DB
-        btn.title = ev.description || (ev.id === 0 ? 'Paint on the main canvas' : ev.name);
-        btn.setAttribute('role', 'radio');
-        btn.setAttribute('aria-checked', String(on));
-        btn.addEventListener('click', () => setActiveEvent(ev.id));
-        list.appendChild(btn);
+    const layers = [{ id: 0, name: 'World' }, ...events];
+
+    for (const { el, compact } of lists) {
+        if (compact) el.classList.toggle('hidden', !hasEvents);
+        el.replaceChildren();
+
+        for (const ev of layers) {
+            const on = ev.id === paint;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className =
+                'rounded-full whitespace-nowrap transition cursor-pointer ' +
+                (compact
+                    ? 'shrink-0 h-7 px-2.5 text-xs font-medium max-w-[7rem] truncate '
+                    : 'px-3 py-1 text-sm ') +
+                (on
+                    ? (ev.id === 0 ? 'bg-blue-500 text-white shadow' : 'bg-emerald-600 text-white shadow')
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200');
+            btn.textContent = ev.name; // textContent: names come from the DB
+            btn.title = ev.description || (ev.id === 0 ? 'Paint on the main canvas' : ev.name);
+            btn.setAttribute('role', 'radio');
+            btn.setAttribute('aria-checked', String(on));
+            btn.addEventListener('click', () => setActiveEvent(ev.id));
+            el.appendChild(btn);
+        }
     }
 }
 

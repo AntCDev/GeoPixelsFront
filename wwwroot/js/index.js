@@ -298,6 +298,49 @@ const pixelReaderCtx = pixelReaderCanvas.getContext('2d', {
 });
 pixelReaderCtx.imageSmoothingEnabled = false;
 
+
+const PIXEL_LAYER_ID = 'pixel-tiles';
+
+function gridToLngLatBounds(minX, maxX, minY, maxY) {
+    const offsetX = (typeof offsetMetersX !== 'undefined') ? offsetMetersX : 0;
+    const offsetY = (typeof offsetMetersY !== 'undefined') ? offsetMetersY : 0;
+
+    const [lng1, lat1] = turf.toWgs84([(minX * gridSize) - halfSize + offsetX,
+    (minY * gridSize) - halfSize + offsetY]);
+    const [lng2, lat2] = turf.toWgs84([((maxX + 1) * gridSize) - halfSize + offsetX,
+    ((maxY + 1) * gridSize) - halfSize + offsetY]);
+    return {
+        west: Math.min(lng1, lng2), east: Math.max(lng1, lng2),
+        south: Math.min(lat1, lat2), north: Math.max(lat1, lat2)
+    };
+}
+
+// id of the layer drawn directly above `id` in the main map, so the
+// copy sits at the same depth (e.g. under labels)
+function findLayerAbove(srcMap, id) {
+    const order = (typeof srcMap.getLayersOrder === 'function')
+        ? srcMap.getLayersOrder()
+        : srcMap.getStyle().layers.map(l => l.id);
+    const i = order.indexOf(id);
+    return i >= 0 ? order[i + 1] : undefined;
+}
+
+// copy every GPU tile that touches `area` from one layer/context to the other
+function copyPixelTiles(srcLayer, dstLayer, area) {
+    let copied = 0;
+    for (const [key, e] of srcLayer.tiles) {          // Map order == draw order
+        if (e.east <= area.west || e.west >= area.east ||
+            e.north <= area.south || e.south >= area.north) continue;
+
+        const t = srcLayer.readTile(key);
+        if (!t) continue;
+        dstLayer.setTileRaw(key, t.data, t.w, t.h, [[t.west, t.north], [t.east, t.south]]);
+        copied++;
+    }
+    return copied;
+}
+
+
 async function synchronize(syncType = 'partial') { // Default to 'partial'
     if (!isPageVisible || isSyncing) {
         return;
@@ -494,8 +537,9 @@ async function synchronize(syncType = 'partial') { // Default to 'partial'
 
                 updateLevelIndicator(currentXP, requiredXP, currentLevel, totalExperience);
 
-                const star = workerResult.userData?.star;
-                if (star != null) window.WinterFX?.triggerStar(star);
+
+                const ev = userData.eventStars;
+                if (ev?.star) window.WinterFX?.triggerStar(ev.star);
             }
         }
         drawCachedTilesOnMap();
@@ -622,7 +666,9 @@ async function ScreenshotArea(startGrid, endGrid, pxPerPixel = 1) {
     const hiddenMap = new maplibregl.Map({
         container: hiddenDiv,
         style: currentStyle,
-        preserveDrawingBuffer: true,
+        pixelRatio: 1,                                     // pxPerPixel means real PNG pixels, not x devicePixelRatio
+        preserveDrawingBuffer: true,                       // MapLibre v4 and older
+        canvasContextAttributes: { preserveDrawingBuffer: true }, // MapLibre v5+
         interactive: false,
         fadeDuration: 0,
         center: [0, 0],
@@ -634,6 +680,22 @@ async function ScreenshotArea(startGrid, endGrid, pxPerPixel = 1) {
         if (hiddenMap.isStyleLoaded()) resolve();
         else hiddenMap.once('load', resolve);
     });
+
+    const mainLayer = map.getLayer(PIXEL_LAYER_ID)?.implementation;
+    if (!mainLayer || !mainLayer.tiles) {
+        console.warn('Pixel layer not found on main map; exporting basemap only.');
+    } else {
+        const hiddenLayer = new PixelTileLayer(PIXEL_LAYER_ID);
+        hiddenLayer.softness = 0;                  // hard pixel edges in exports
+        hiddenLayer.opacity = mainLayer.opacity;
+
+        const above = findLayerAbove(map, PIXEL_LAYER_ID);
+        hiddenMap.addLayer(hiddenLayer, (above && hiddenMap.getLayer(above)) ? above : undefined);
+
+        const area = gridToLngLatBounds(minX, maxX, minY, maxY);
+        const n = copyPixelTiles(mainLayer, hiddenLayer, area);
+        console.log(`Copied ${n} pixel tiles into the export map.`);
+    }
 
     const canvas = hiddenMap.getCanvas();
     canvas.style.imageRendering = 'pixelated';
@@ -830,14 +892,37 @@ async function initMap() {
          //=== NEW: For the selection preview in non-painting mode ===
 
 
-        // --- Event handling logic based on isPainting mode ---
+        // --- Event handling state ---
         let isDrawing = false;
-        //let isRightClickDragging = false; 
         let isRightClickErasing = false;
         let lastMousePoint = null;
         let lastDrawPoint = null;
-        //let isErasing = false;
+        let drawSource = null;
+        let pointerOnMap = false;
+        let cursorBeforeKeyPaint = null;
         map.dragRotate.disable();
+
+        const toGrid = (lngLat) => {
+            const merc = turf.toMercator([lngLat.lng, lngLat.lat]);
+            return {
+                gridX: Math.round(merc[0] / gridSize),
+                gridY: Math.round(merc[1] / gridSize),
+            };
+        };
+
+        const startStrokeAt = (gridX, gridY, source) => {
+            isDrawing = true;
+            drawSource = source;
+            map.dragPan.disable();
+
+            if (appState.brushMode === 'paint') {
+                paintBrushAt(gridX, gridY);
+            } else {
+                eraseBrushAt(gridX, gridY);
+            }
+            lastModifiedKey = `${gridX},${gridY}`;
+            lastDrawPoint = { x: gridX, y: gridY };
+        };
 
         function panLoop() {
             requestAnimationFrame(panLoop);
@@ -853,8 +938,9 @@ async function initMap() {
 
             // If any movement key is pressed
             if (panVector.x !== 0 || panVector.y !== 0) {
-                // 1. Pan the map
                 map.panBy([panVector.x, panVector.y], { duration: 0, animate: false });
+
+                promoteKeyPaint(); // NEW: holding Space + WASD paints along the way
 
                 if ((isDrawing || isRightClickErasing) && lastMousePoint) {
                     const lngLat = map.unproject(lastMousePoint);
@@ -903,23 +989,8 @@ async function initMap() {
             lastMousePoint = e.point;
             if (appState.primaryMode !== 'action' || !shiftDown) return;
 
-            const merc = turf.toMercator([e.lngLat.lng, e.lngLat.lat]);
-            const gridX = Math.round(merc[0] / gridSize);
-            const gridY = Math.round(merc[1] / gridSize);
-            const key = `${gridX},${gridY}`;
-
-            isDrawing = true;
-            map.dragPan.disable();
-
-            if (appState.brushMode === 'paint') {
-                // CHANGED: Use helper to paint whole brush
-                paintBrushAt(gridX, gridY);
-            } else {
-                // CHANGED: Use helper to erase whole brush
-                eraseBrushAt(gridX, gridY);
-            }
-            lastModifiedKey = key;
-            lastDrawPoint = { x: gridX, y: gridY };
+            const { gridX, gridY } = toGrid(e.lngLat);
+            startStrokeAt(gridX, gridY, 'pointer');
         };
 
         // --- Modified Handle Draw Move (Interpolation) ---
@@ -951,67 +1022,153 @@ async function initMap() {
             lastModifiedKey = key;
         };
 
-        const handleDrawEnd = () => {
-            if (isDrawing) {
-                isDrawing = false;
-                lastModifiedKey = null;
-                lastDrawPoint = null; // NEW: Clear interpolation point
-                map.dragPan.enable(); // Re-enable map movement
+        const handleDrawEnd = (source) => {
+            if (!isDrawing) return;
+            if (source && drawSource !== source) return;
+
+            isDrawing = false;
+            drawSource = null;
+            lastModifiedKey = null;
+            lastDrawPoint = null;
+            map.dragPan.enable();
+        };
+
+
+
+
+        // Space press that hasn't moved off its starting cell yet.
+        // Release in the same cell  -> it was a click.
+        // Cursor reaches a new cell -> it becomes a stroke (isDrawing).
+        // Same rule a mouse uses: press + release without moving = click.
+        let keyPaintPending = null; // { gridX, gridY, point }
+
+        const setKeyPaintCursor = () => {
+            const canvas = map.getCanvas();
+            if (cursorBeforeKeyPaint === null) cursorBeforeKeyPaint = canvas.style.cursor;
+            canvas.style.cursor = 'crosshair';
+        };
+
+        const restoreKeyPaintCursor = () => {
+            if (cursorBeforeKeyPaint !== null) {
+                map.getCanvas().style.cursor = cursorBeforeKeyPaint;
+                cursorBeforeKeyPaint = null;
             }
         };
+
+        // Runs the normal click handler at a screen point. fromKeyboard lets
+        // the click handler tell it apart from a real mouse click.
+        const fireKeyboardClick = (point) => {
+            map.fire('click', {
+                lngLat: map.unproject(point),
+                point,
+                originalEvent: new MouseEvent('click', { button: 0 }),
+                fromKeyboard: true,
+            });
+        };
+
+        // Turn a pending Space press into a stroke once the cursor (or the map,
+        // when panning with WASD) puts a different cell under the pointer.
+        const promoteKeyPaint = () => {
+            if (!keyPaintPending || !lastMousePoint) return;
+            if (map.getZoom() < drawingZoom) return;
+
+            const { gridX, gridY } = toGrid(map.unproject(lastMousePoint));
+            if (gridX === keyPaintPending.gridX && gridY === keyPaintPending.gridY) return;
+
+            const start = keyPaintPending;
+            keyPaintPending = null;
+            startStrokeAt(start.gridX, start.gridY, 'keyboard');
+            // The caller (mousemove / panLoop) then interpolates to the
+            // current cell through the existing isDrawing code.
+        };
+
+        function keyPaintDown() {
+            if (!pointerOnMap || !lastMousePoint) return;
+            if (isDrawing || isRightClickErasing || isMiddleClickPanning) return;
+
+            // Tools (eyedropper, ghost placement...) and inspect mode:
+            // Space is just a click, right away. No strokes.
+            if (appState.toolMode !== 'none' || appState.primaryMode !== 'action') {
+                fireKeyboardClick(lastMousePoint);
+                return;
+            }
+
+            const { gridX, gridY } = toGrid(map.unproject(lastMousePoint));
+            keyPaintPending = { gridX, gridY, point: lastMousePoint };
+            setKeyPaintCursor();
+        }
+
+        function keyPaintUp() {
+            if (keyPaintPending) {
+                // Never left the starting cell: a Space tap, so a click
+                const { point } = keyPaintPending;
+                keyPaintPending = null;
+                restoreKeyPaintCursor();
+                fireKeyboardClick(point);
+                return;
+            }
+            handleDrawEnd('keyboard');
+            restoreKeyPaintCursor();
+        }
+
+        // Window lost focus / Escape: stop without clicking
+        function keyPaintCancel() {
+            keyPaintPending = null;
+            handleDrawEnd('keyboard');
+            restoreKeyPaintCursor();
+        }
+
+        window.mapInput = { keyPaintDown, keyPaintUp, keyPaintCancel };
+
+
+
+
+
+        map.getCanvasContainer().addEventListener('mouseleave', () => {
+            pointerOnMap = false;
+        });
+
 
 
         map.on('mousedown', (e) => {
             if (e.originalEvent.button === 1) { // Middle mouse button
                 isMiddleClickPanning = true;
-                lastPanPoint = e.point; // Store the starting screen coordinates
-                map.getCanvas().style.cursor = 'move'; // Change cursor to indicate panning
+                lastPanPoint = e.point;
+                map.getCanvas().style.cursor = 'move';
                 e.preventDefault();
             }
-            // Handle Right-click for erasing (MODIFIED)
             else if (e.originalEvent.button === 2) {
+                if (isDrawing) return; // NEW: don't hijack an active Space stroke
                 lastMousePoint = e.point;
                 isRightClickErasing = true;
                 map.dragPan.disable();
-                lastModifiedKey = null;
-                lastDrawPoint = null;
                 e.preventDefault();
 
-                const merc = turf.toMercator([e.lngLat.lng, e.lngLat.lat]);
-                const gridX = Math.round(merc[0] / gridSize);
-                const gridY = Math.round(merc[1] / gridSize);
-                const key = `${gridX},${gridY}`;
-
-                // CHANGED: Erase using the brush pattern at start point
+                const { gridX, gridY } = toGrid(e.lngLat);
                 eraseBrushAt(gridX, gridY);
 
-                lastModifiedKey = key;
+                lastModifiedKey = `${gridX},${gridY}`;
                 lastDrawPoint = { x: gridX, y: gridY };
             }
-            // Handle Left-click for drawing (unchanged)
             else if (e.originalEvent.button === 0) {
                 handleDrawStart(e);
             }
         });
 
-        // End drawing or erasing
         map.on('mouseup', (e) => {
             if (isMiddleClickPanning && e.originalEvent.button === 1) {
                 isMiddleClickPanning = false;
                 lastPanPoint = null;
-                map.getCanvas().style.cursor = 'pointer'; // Reset cursor
+                map.getCanvas().style.cursor = 'pointer';
             }
-            // End right-click drag-erase (MODIFIED)
             else if (isRightClickErasing && e.originalEvent.button === 2) {
-                // Logic is now just to stop the erase state
                 isRightClickErasing = false;
                 lastModifiedKey = null;
-                lastDrawPoint = null; // NEW: Clear interpolation point
+                lastDrawPoint = null;
                 map.dragPan.enable();
             }
-            // End left-click drawing (unchanged)
             else if (isDrawing && e.originalEvent.button === 0) {
-                handleDrawEnd();
+                handleDrawEnd('pointer'); // CHANGED: only ends mouse-started strokes
             }
         });
 
@@ -1023,10 +1180,15 @@ async function initMap() {
 
         // Touch events remain unchanged
         map.on('touchstart', handleDrawStart);
-        map.on('touchend', handleDrawEnd);
+        map.on('touchend', () => handleDrawEnd('pointer'));
+
 
         // Handle the pixel preview and the actual drawing while moving
         map.on('mousemove', (e) => {
+            lastMousePoint = e.point;
+            pointerOnMap = true;
+            promoteKeyPaint(); // NEW: sets isDrawing once Space-hold moves off the cell
+
             if (isMiddleClickPanning) {
                 const delta = {
                     x: e.point.x - lastPanPoint.x,
@@ -1375,7 +1537,10 @@ async function initMap() {
 
             // Priority 2: Handle primary interaction modes
             if (appState.primaryMode === 'action') {
-                if (!shiftDown) {
+
+                if (paintsWithSpace() && !e.fromKeyboard) return;
+
+                if (!shiftDown || e.fromKeyboard) { 
                     if (appState.brushMode === 'paint') {
                         let isOriginAlreadyCorrect = false;
                         const originKey = `${gridX},${gridY}`;
@@ -2411,7 +2576,6 @@ async function logIn(data) {
     tokenUser = data.token;
     userID = data.id;
     userData = data;
-    console.log(data);
 
     // 2. Persist session credentials
     localStorage.setItem('tokenUser', tokenUser);
@@ -3995,181 +4159,6 @@ function showQuestion(body, confirmText = "Confirm", cancelText = "Cancel") {
     });
 }
 
-function showPixelUser(userData, key) {
-    console.log(userData)
-    // Keep track of the currently shown key
-    currentSelectedKey = key;
-
-    const panel = document.getElementById("hoverInfo");
-    const keyEl = document.getElementById("pixelKey");
-    const nameEl = document.getElementById("pixelUser");
-    const levelEl = document.getElementById("pixelUserLevel");
-
-    // --- NEW Elements for Visuals ---
-    const visualsEl = document.getElementById("hoverVisuals");
-    const pfpImg = document.getElementById("hoverProfileImg");
-    const bannerImg = document.getElementById("hoverBannerImg");
-
-    // --- Existing Elements ---
-    const guildTagEl = document.getElementById("guildTagContainer");
-    const badgesEl = document.getElementById("userBadges");
-    const socialsContainer = document.getElementById("socialsContainer");
-    const xContainer = document.getElementById("xUserContainer");
-    const redditContainer = document.getElementById("redditUserContainer");
-    const discordContainer = document.getElementById("discordUserContainer");
-
-    // --- 1. Reset all dynamic fields ---
-    keyEl.textContent = key || "";
-    nameEl.textContent = "";
-    levelEl.textContent = "";
-    levelEl.classList.add("hidden");
-
-    // Clear new containers
-    guildTagEl.innerHTML = "";
-    badgesEl.innerHTML = "";
-
-    // Reset socials
-    document.getElementById("pixelUserX").textContent = "";
-    document.getElementById("pixelUserReddit").textContent = "";
-    document.getElementById("pixelUserDiscord").textContent = "";
-    xContainer.classList.add("hidden");
-    redditContainer.classList.add("hidden");
-    discordContainer.classList.add("hidden");
-    socialsContainer.classList.add("hidden");
-
-    // --- Reset Visuals ---
-    visualsEl.classList.add("hidden");
-    pfpImg.classList.add("hidden");
-    pfpImg.src = "";
-    bannerImg.classList.add("hidden");
-    bannerImg.src = "";
-
-    // --- 2. Populate with new data if it exists ---
-    if (userData) {
-        // Store for other functions
-        pixelUser = userData;
-
-        // Name & Level
-        nameEl.textContent = `${userData.name}#${userData.id}`;
-        levelEl.textContent = `Lvl ${userData.level + 1}`;
-        levelEl.classList.remove("hidden");
-        socialsContainer.classList.remove("hidden");
-
-        // --- Visuals Logic ---
-        if (userData.profileLevel > 0 || userData.bannersLevel > 0) {
-            visualsEl.classList.remove("hidden");
-            const cacheBuster = Date.now();
-
-            // Use the active slot if its file exists, otherwise fall back to the first existing slot
-            const pickSlot = (active, slots) => {
-                if (!Array.isArray(slots) || slots.length === 0) return null;
-                return slots.includes(active) ? active : slots[0];
-            };
-
-            // Handle Profile Picture
-            if (userData.profileLevel > 0) {
-                const pfpIndex = pickSlot(userData.activePfp, userData.pfpSlots);
-                if (pfpIndex !== null) {
-                    pfpImg.onload = () => { pfpImg.classList.remove("hidden"); };
-                    pfpImg.onerror = () => { pfpImg.classList.add("hidden"); };
-                    pfpImg.src = `/GetUserProfilePic/${userData.id}/${pfpIndex}?t=${cacheBuster}`;
-                }
-            }
-
-            // Handle Banner
-            if (userData.bannersLevel > 0) {
-                const bannerIndex = pickSlot(userData.activeBanner, userData.bannerSlots);
-                if (bannerIndex !== null) {
-                    bannerImg.onload = () => { bannerImg.classList.remove("hidden"); };
-                    bannerImg.onerror = () => { bannerImg.classList.add("hidden"); };
-                    bannerImg.src = `/GetUserBanner/${userData.id}/${bannerIndex}?t=${cacheBuster}`;
-                }
-            }
-        }
-
-        // --- Build Tags ---
-        if (userData.guildTag) {
-            guildTagEl.innerHTML = userData.guildTag;
-        }
-
-        // --- Badges ---
-        if (userData.moderator) {
-            badgesEl.innerHTML += `<span class="text-xs bg-yellow-500 text-black px-1.5 py-0.5 rounded" title="Moderator">MOD</span>`;
-        }
-
-        // CHECK: This relies on the C# backend sending 'true' only if State == 3
-        if (userData.isGuildOwner) {
-            badgesEl.innerHTML += `<span class="text-xs bg-blue-600 text-white px-1.5 py-0.5 rounded" title="Guild Captain">CAPT</span>`;
-        }
-
-        if (userData.punishmentState) {
-            if (userData.punishmentState === "Banned") {
-                badgesEl.innerHTML += `<span class="text-xs bg-red-500 text-white px-1.5 py-0.5 rounded" title="Permanently Banned">BANNED</span>`;
-            } else if (userData.punishmentState === "Punished") {
-                badgesEl.innerHTML += `<span class="text-xs bg-red-400 text-white px-1.5 py-0.5 rounded" title="Temporarily Restricted">PUNISHED</span>`;
-            }
-        }
-
-        // --- Socials ---
-        if (userData.xUser) {
-            document.getElementById("pixelUserX").textContent = userData.xUser;
-            xContainer.classList.remove("hidden");
-        }
-        if (userData.redditUser) {
-            document.getElementById("pixelUserReddit").textContent = userData.redditUser;
-            redditContainer.classList.remove("hidden");
-        }
-        if (userData.discordUser) {
-            document.getElementById("pixelUserDiscord").textContent = userData.discordUser;
-            discordContainer.classList.remove("hidden");
-        }
-
-        // Report Button
-        if (typeof tokenUser !== 'undefined' && tokenUser !== "" && !isBlockingFingerprint) {
-            const btnReport = document.getElementById("buttonReport");
-            if (btnReport) btnReport.classList.remove("hidden");
-        }
-
-    } else {
-        // No user data for this pixel
-        nameEl.textContent = "Empty";
-        const btnReport = document.getElementById("buttonReport");
-        if (btnReport) btnReport.classList.add("hidden");
-    }
-
-    // --- 3. Update Favorite Button State ---
-    const favBtn = document.getElementById('favoriteBtn');
-    if (favoritedPixels.has(key)) {
-        favBtn.textContent = '📌';
-        favBtn.classList.add('text-red-500');
-        favBtn.classList.remove('text-gray-400');
-    } else {
-        favBtn.textContent = '📍';
-        favBtn.classList.remove('text-red-500');
-        favBtn.classList.add('text-gray-400');
-    }
-
-    // --- 4. Show Panel ---
-    panel.classList.remove("opacity-0", "scale-95", "pointer-events-none");
-    panel.classList.add("opacity-100", "scale-100");
-
-    clearTimeout(hoverTimeout);
-    if (typeof hidePixelUser === 'function') {
-        hoverTimeout = setTimeout(hidePixelUser, 5000);
-    }
-}
-function hidePixelUser() {
-    const panel = document.getElementById("hoverInfo");
-    panel.classList.add("opacity-0", "scale-95", "pointer-events-none");
-    panel.classList.remove("opacity-100", "scale-100");
-
-    // Clear the globals tracking the selection
-    //currentSelectedKey = null;
-    //pixelUser = null;
-
-    // Hide report button when deselecting
-    document.getElementById("buttonReport").classList.add("hidden");
-}
 async function inspectPixel(gridX, gridY, key) {
     selectedKey = key;
     selectionPixel = { gridX, gridY };
@@ -6250,7 +6239,7 @@ function setPrimaryMode(mode) {
     // Get both buttons (Desktop and Mobile)
     const buttons = [
         document.getElementById('togglePrimaryModeBtn'),
-        //document.getElementById('togglePrimaryModeBtn_Bottom')
+        document.getElementById('togglePrimaryModeBtn_Bottom'),
     ];
     const resumeBtn = document.getElementById("resumePaintingControl");
 
@@ -6258,10 +6247,10 @@ function setPrimaryMode(mode) {
     buttons.forEach(btn => {
         if (!btn) return;
         if (mode === 'action') {
-            btn.innerHTML = "🎨";
+            btn.innerHTML = "🔍";
             btn.title = "Switch to Inspect Mode";
         } else {
-            btn.innerHTML = "🔍";
+            btn.innerHTML = "🎨";
             btn.title = "Switch to Action Mode";
         }
     });
@@ -6434,6 +6423,42 @@ function closeAllDropdowns() {
         }
     });
 }
+
+const ChristmasModalKEY = 'christmasGuideSeen2026';
+
+function seen() {
+    try { return localStorage.getItem(ChristmasModalKEY) === '1'; } catch (e) { return false; }
+}
+function markSeen() {
+    try { localStorage.setItem(ChristmasModalKEY, '1'); } catch (e) { }
+}
+
+function showChristmasModal() {
+    document.getElementById('christmasModal').classList.remove('hidden');
+};
+function hideChristmasModal() {
+    document.getElementById('christmasModal').classList.add('hidden');
+    markSeen();
+};
+
+document.addEventListener('DOMContentLoaded', function () {
+    const modal = document.getElementById('christmasModal');
+    if (!modal) return;
+
+    document.getElementById('christmasHelpBtn')?.addEventListener('click', showChristmasModal);
+    document.getElementById('christmasClose')?.addEventListener('click', hideChristmasModal);
+    document.getElementById('christmasStart')?.addEventListener('click', hideChristmasModal);
+
+    // Click on the dark backdrop (not the panel) closes it
+    modal.addEventListener('click', function (e) {
+        if (e.target === modal) hideChristmasModal();
+    });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) hideChristmasModal();
+    });
+
+    if (!seen()) showChristmasModal();
+});
 
 document.getElementById('menuGroupBtn').addEventListener('click', (event) => {
     event.stopPropagation(); // Prevents the window click listener from firing
@@ -8035,17 +8060,35 @@ document.getElementById('modMailReplyInput')?.addEventListener('keypress', funct
         //    that one calls drawQueuedAndPreviewPixelsOnCanvas(), which is now
         //    the rAF scheduler, so the expensive half is fixed either way.
         // =====================================================================
-        let btnEl = null, btnLabel = null, btnDisabled = null;
+        let btnEl = null, mBtnEl = null;
+        let btnLabel = null, mBtnLabel = null, btnDisabled = null;
+
         W.refresh = function () {
             try { W.drawQueuedAndPreviewPixelsOnCanvas(); }
             catch (e) { console.error('Error during refresh:', e); }
 
             if (!btnEl || !btnEl.isConnected) btnEl = document.getElementById('commitBtn');
-            if (!btnEl) return;
-            const label = `Paint (${queuedPixels.size})`;
-            if (label !== btnLabel) { btnEl.textContent = label; btnLabel = label; }
-            const dis = (queuedPixels.size > currentEnergy || !subject || queuedPixels.size < 1);
-            if (dis !== btnDisabled) { btnEl.disabled = dis; btnDisabled = dis; }
+            if (!mBtnEl || !mBtnEl.isConnected) { mBtnEl = document.getElementById('commitBtnMobile'); mBtnLabel = null; btnDisabled = null; }
+            if (!btnEl && !mBtnEl) return;
+
+            const n = queuedPixels.size;
+
+            const label = `Paint (${n})`;
+            if (btnEl && label !== btnLabel) { btnEl.textContent = label; btnLabel = label; }
+
+            const mLabel = n > 0 ? n.toLocaleString() : 'Paint';
+            if (mBtnEl && mLabel !== mBtnLabel) {
+                mBtnEl.textContent = mLabel;
+                mBtnEl.setAttribute('aria-label', n > 0 ? `Paint ${n} pixels` : 'Paint');
+                mBtnLabel = mLabel;
+            }
+
+            const dis = (n > currentEnergy || !subject || n < 1);
+            if (dis !== btnDisabled) {
+                if (btnEl) btnEl.disabled = dis;
+                if (mBtnEl) mBtnEl.disabled = dis;
+                btnDisabled = dis;
+            }
         };
 
         // =====================================================================

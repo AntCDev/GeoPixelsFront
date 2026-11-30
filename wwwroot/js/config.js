@@ -39,7 +39,8 @@ const defaultConfig = {
         panDown: 'S',
         panLeft: 'A',
         panRight: 'D',
-        lineModifier: 0, // 0: Shift, 1: Space
+        lineModifier: 0, // 0: Shift to Drag, 1: Space to Drag, 2: Always Drag
+        paintInput: 0,   // 0: Click to paint, 1: Space to paint
         brushPreset1: '1',
         brushPreset2: '2',
         brushPreset3: '3',

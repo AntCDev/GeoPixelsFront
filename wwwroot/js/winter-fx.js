@@ -24,15 +24,18 @@ const ICON_BASE = '/img/events/christmas/';
 // size:   longest side on screen, in CSS px (multiples of the PNG size look crispest)
 // item:   true → rocks gently, always fully opaque, falls a bit slower (for rare drops / memes)
 const ICONS = [
-  { src: ICON_BASE + 'flake_1.png',     weight: 0.30,  size: 10 },
-  { src: ICON_BASE + 'flake_2.png',     weight: 0.30,  size: 13 },
-  { src: ICON_BASE + 'flake_3.png',     weight: 0.20,  size: 19 },
-  { src: ICON_BASE + 'flake_4.png',     weight: 0.13,  size: 25 },
-  { src: ICON_BASE + 'flake_5.png',     weight: 0.07,  size: 31 },
-  { src: ICON_BASE + 'candycane.png',   weight: 0.005, size: 40, item: true },
-  { src: ICON_BASE + 'bauble.png',      weight: 0.005, size: 38, item: true },
-  { src: ICON_BASE + 'gift.png',        weight: 0.005, size: 34, item: true },
-  { src: ICON_BASE + 'gingerbread.png', weight: 0.005, size: 38, item: true },
+    { src: ICON_BASE + 'flake_1.png',     weight: 0.30,  size: 10 },
+    { src: ICON_BASE + 'flake_2.png',     weight: 0.30,  size: 13 },
+    { src: ICON_BASE + 'flake_3.png',     weight: 0.20,  size: 19 },
+    { src: ICON_BASE + 'flake_4.png',     weight: 0.13,  size: 25 },
+    { src: ICON_BASE + 'flake_5.png',     weight: 0.07,  size: 31 },
+    { src: ICON_BASE + 'candycane.png',   weight: 0.005, size: 40, item: true },
+    { src: ICON_BASE + 'bauble.png',      weight: 0.005, size: 38, item: true },
+    { src: ICON_BASE + 'gift.png',        weight: 0.005, size: 34, item: true },
+    { src: ICON_BASE + 'gingerbread.png', weight: 0.005, size: 38, item: true },
+    { src: ICON_BASE + 'FreakyUma.png', weight: 0.0001, size: 38, item: true },
+    { src: ICON_BASE + 'Padoru_Pixelart.webp', weight: 0.0001, size: 38, item: true },
+
   // { src: ICON_BASE + 'some_meme.png', weight: 0.001, size: 48, item: true },
 ];
 
@@ -66,17 +69,27 @@ const WIND = {
 const STAR = {
   src: ICON_BASE + 'star.png',
   size: 44,                // CSS px
-  speed: [35, 55],         // px/s horizontal drift across the screen
-  fall: 3,                 // px/s slow sink while crossing
-  bob: 14,                 // px vertical bob
-  yRange: [0.12, 0.5],     // starting height, fraction of the screen
-  windInfluence: 0.25,
+  // Moves like a falling item (wind on both axes, sway, rocking), only slower.
+  slow: 0.6,               // fraction of a "near" item's speed — fall AND wind (1 = same as items)
+  sway: 16,                // px side-to-side amplitude
+  swayF: 0.7,              // sway frequency
+  rockDeg: 10,             // max tilt
   hitPadding: 14,          // extra tappable px around the star
+  // Portrait screens (taller than wide, i.e. phones): the screen is too narrow for full
+  // wind drift — the star would cross it in a few seconds. Instead it falls slowly and
+  // steadily, drifting diagonally in the wind's direction, and never wraps sideways.
+  portrait: {
+    fall: 24,              // px/s, constant (no updrafts / downdrafts)
+    drift: 11,             // px/s sideways, in the wind's direction
+    turn: 4,               // s to ease into a new drift direction when the wind flips
+    deadzone: 15,          // px/s — weaker wind than this keeps the current direction
+    sway: 8,               // px side-to-side amplitude (smaller than landscape)
+  },
   claimPath: '/ClaimStar', // appended to the global `url` if it exists
   messages: {
-    found: 'You found 1 star! ⭐',
+    found: 'You found 1 star',
     failed: 'That star slipped away…',
-    offline: "Couldn't reach the server, so the star wasn't counted.",
+    offline: "Couldn't reach the server.",
     loggedOut: 'Log in to collect stars ⭐',
   },
 };
@@ -133,8 +146,9 @@ css.textContent = `
 @keyframes wfx-glow{0%,100%{filter:drop-shadow(0 0 3px #ffd75a) drop-shadow(0 0 9px #ffe9a0aa)}50%{filter:drop-shadow(0 0 6px #ffd75a) drop-shadow(0 0 18px #ffe9a0dd)}}
 @keyframes wfx-pop{to{transform:scale(1.9);opacity:0}}
 .wfx-toast{position:fixed;left:50%;top:16px;z-index:${Z.toast};transform:translate(-50%,-90px);pointer-events:none;
-  background:#1f2a44;color:#ffe9a3;padding:8px 14px;border-radius:10px;font-weight:600;font-size:14px;
-  box-shadow:0 6px 20px #0004;transition:transform .45s cubic-bezier(.2,.9,.3,1.3)}
+  background:#fff;color:#374151;padding:10px 16px;border-radius:16px;font-weight:500;font-size:14px;
+  box-shadow:0 10px 15px -3px rgb(0 0 0 / .1),0 4px 6px -4px rgb(0 0 0 / .1);
+  transition:transform .45s cubic-bezier(.2,.9,.3,1.3)}
 .wfx-toast.wfx-show{transform:translate(-50%,0)}`;
 document.head.appendChild(css);
 
@@ -474,101 +488,185 @@ function drawShader(dt) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-/* =========================================================================
-   STAR — only appears when triggerStar(id) is called; the only clickable part
-   ========================================================================= */
+    /* =========================================================================
+       STAR — only appears when triggerStar(star) is called; the only clickable part
+       ========================================================================= */
+
+css.textContent += `
+.wfx-star.wfx-fading{transition:opacity 1s ease-out;opacity:0;pointer-events:none}`;
+
+const STAR_FADE_MS = 1000;       // star fades out over this long once its window is over
+const STAR_DEADLINE_MARGIN = 1000; // stop accepting clicks this long before the server's expiry
 
 const starState = { cur: null, queue: [], seen: new Set() };
 
-function triggerStar(id) {
-  if (id === null || id === undefined || !S.enabled) return;
-  const key = String(id);
-  if (starState.seen.has(key)) return;        // the poll repeats every 5s; show each id once
-  starState.seen.add(key);
-  if (starState.cur) starState.queue.push(id);
-  else launchStar(id);
+// Accepts the poll's { id, expiresInMs } (a bare id also works, e.g. for testing).
+function triggerStar(star) {
+    if (star === null || star === undefined || !S.enabled) return;
+    const isObj = typeof star === 'object';
+    const id = isObj ? star.id : star;
+    if (id === null || id === undefined) return;
+    const key = String(id);
+    if (starState.seen.has(key)) return;        // the poll repeats every 5s; show each id once
+    starState.seen.add(key);
+    const ttl = isObj && Number.isFinite(star.expiresInMs) ? star.expiresInMs : 60000;
+    const entry = { id, deadline: performance.now() + ttl - STAR_DEADLINE_MARGIN };
+    if (starState.cur) starState.queue.push(entry);
+    else launchStar(entry);
 }
 
-function launchStar(id) {
-  loadIcons();
-  const fromLeft = rand() < 0.5;
-  const half = STAR.size / 2 + STAR.hitPadding;
-  starState.cur = {
-    id,
-    x: fromLeft ? -half : VW + half,
-    y0: VH * lerp(STAR.yRange, rand()),
-    vx: (fromLeft ? 1 : -1) * lerp(STAR.speed, rand()),
-    t: 0, sink: 0, claimed: false,
-  };
-  starBtn.classList.remove('wfx-claimed');
-  starBtn.disabled = false;
-  starBtn.style.display = 'block';
+function nextStar(delay) {
+    const next = starState.queue.shift();
+    if (next) setTimeout(() => { if (S.enabled && !starState.cur) launchStar(next); }, delay);
+}
+
+function launchStar(entry) {
+    if (performance.now() >= entry.deadline) { nextStar(0); return; }  // expired while queued
+    loadIcons();
+    const half = STAR.size / 2 + STAR.hitPadding;
+    const room = Math.max(0, VW - half * 2);
+    // Drift direction for portrait mode: follows the wind, random if it's calm.
+    const dir = Math.abs(wind.state.gx) > STAR.portrait.deadzone
+        ? Math.sign(wind.state.gx) : (rand() < 0.5 ? -1 : 1);
+    // Portrait: start on the upwind side so the diagonal path crosses the screen.
+    const x = isPortrait()
+        ? half + (dir > 0 ? rand() * 0.35 : 0.65 + rand() * 0.35) * room
+        : half + rand() * room;                          // landscape: anywhere across the top
+    starState.cur = {
+        id: entry.id,
+        deadline: entry.deadline,
+        shownAt: performance.now(),                      // for ClientDelayMs
+        x,
+        y: -half,                                        // just above the screen
+        vx: isPortrait() ? dir * STAR.portrait.drift : 0, vy: 0,  // current velocity (also drives the sparkle trail)
+        dir,
+        t: 0, phase: rand() * Math.PI * 2, claimed: false, fading: false,
+    };
+    starBtn.classList.remove('wfx-claimed', 'wfx-fading');
+    starBtn.disabled = false;
+    starBtn.style.display = 'block';
 }
 
 function endStar() {
-  starState.cur = null;
-  starBtn.style.display = 'none';
-  const next = starState.queue.shift();
-  if (next !== undefined) setTimeout(() => { if (S.enabled && !starState.cur) launchStar(next); }, 1500);
+    starState.cur = null;
+    starBtn.style.display = 'none';
+    starBtn.classList.remove('wfx-fading');
+    nextStar(1500);
 }
 
+// End a specific star later, without killing a newer one if it already replaced it.
+function endStarLater(st, ms) {
+    setTimeout(() => { if (starState.cur === st) endStar(); }, ms);
+}
+
+// Portrait = taller than wide (phones held upright, narrow windows). Checked every
+// frame, so rotating the device mid-fall switches behaviour smoothly.
+const isPortrait = () => VH > VW;
+const starSway = () => (isPortrait() ? STAR.portrait.sway : STAR.sway);
+
 function starPos(st) {
-  return { x: st.x, y: st.y0 + st.sink + Math.sin(st.t * 1.1) * STAR.bob };
+    return { x: st.x + Math.sin(st.t * STAR.swayF + st.phase) * starSway(), y: st.y };
 }
 
 function updateStar(dt) {
-  const st = starState.cur;
-  if (!st || st.claimed) return;
-  st.t += dt;
-  st.x += (st.vx + wind.state.gx * STAR.windInfluence) * dt;
-  st.sink += STAR.fall * dt;
-  const { x, y } = starPos(st);
-  const half = STAR.size / 2 + STAR.hitPadding;
-  starBtn.style.transform = `translate3d(${(x - half).toFixed(1)}px,${(y - half).toFixed(1)}px,0) rotate(${(Math.sin(st.t * 0.9) * 8).toFixed(2)}deg)`;
+    const st = starState.cur;
+    if (!st || st.claimed) return;
+    const W = wind.state;
+    const half = STAR.size / 2 + STAR.hitPadding;
+    st.t += dt;
 
-  if (S.layers.sprites && rand() < 0.5) {
-    sparks.push({ x: x + (rand() - 0.5) * STAR.size * 0.6, y: y + (rand() - 0.5) * STAR.size * 0.4,
-      vx: -Math.sign(st.vx) * (8 + rand() * 14), vy: (rand() - 0.3) * 10, life: 1, decay: 1.2, gold: rand() < 0.5 });
-  }
+    if (isPortrait()) {
+        // Slow, steady diagonal fall in the wind's direction. Only the wind's *direction*
+        // is used (with a deadzone so calm air doesn't make it jitter), never its strength.
+        const P = STAR.portrait;
+        if (Math.abs(W.gx) > P.deadzone) st.dir = Math.sign(W.gx);
+        st.vx += (st.dir * P.drift - st.vx) * (1 - Math.exp(-dt / P.turn));
+        st.vy = P.fall;
+        st.x += st.vx * dt;
+        st.y += st.vy * dt;
+        // No sideways wrap: keep it on screen (sway included) and let it slide down the edge.
+        const lo = half + P.sway, hi = VW - half - P.sway;
+        st.x = lo < hi ? Math.min(hi, Math.max(lo, st.x)) : VW / 2;
+    } else {
+        // same physics as a "near" item (v = 1), scaled down by STAR.slow
+        const fall = FALL_SPEED[1] * ITEM_FALL_FACTOR * STAR.slow;
+        const windK = WIND.ITEM_FACTOR[1] * STAR.slow;
+        st.vx = W.gx * windK;
+        st.vy = Math.max(MIN_FALL, fall + W.gy * windK);
+        st.x += st.vx * dt;
+        st.y += st.vy * dt;
+        const span = VW + half * 2;
+        st.x = ((st.x + half) % span + span) % span - half;   // wrap sideways like the other icons
+    }
 
-  const gone = (st.vx > 0 && x > VW + half * 2) || (st.vx < 0 && x < -half * 2) || y > VH + half;
-  if (gone) endStar();
+    const { x, y } = starPos(st);
+    const rock = Math.sin(st.t * STAR.swayF * 1.3 + st.phase) * STAR.rockDeg;
+    starBtn.style.transform = `translate3d(${(x - half).toFixed(1)}px,${(y - half).toFixed(1)}px,0) rotate(${rock.toFixed(2)}deg)`;
+
+    if (!st.fading && S.layers.sprites && rand() < 0.5) {   // trail streams opposite to the star's motion
+        sparks.push({
+            x: x + (rand() - 0.5) * STAR.size * 0.6, y: y + (rand() - 0.5) * STAR.size * 0.4,
+            vx: -st.vx * 0.3 + (rand() - 0.5) * 14, vy: -st.vy * 0.3 + (rand() - 0.5) * 10,
+            life: 1, decay: 1.2, gold: rand() < 0.5
+        });
+    }
+
+    // Server window is over (e.g. strong updrafts kept it on screen): fade out, unclickable.
+    if (!st.fading && performance.now() >= st.deadline) {
+        st.fading = true;
+        starBtn.disabled = true;
+        starBtn.classList.add('wfx-fading');
+        endStarLater(st, STAR_FADE_MS);
+    }
+
+    if (y > VH + half) endStar();
 }
 
 async function claimStar() {
-  const st = starState.cur;
-  if (!st || st.claimed) return;
-  st.claimed = true;
-  starBtn.disabled = true;
-  starBtn.classList.add('wfx-claimed');
-  const { x, y } = starPos(st);
-  for (let i = 0; i < 26; i++) {
-    const a = rand() * Math.PI * 2, sp = 40 + rand() * 90;
-    sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 1.6, gold: rand() < 0.6 });
-  }
-  setTimeout(endStar, 380);
+    const st = starState.cur;
+    if (!st || st.claimed || st.fading) return;
+    st.claimed = true;
+    const clientDelayMs = Math.round(performance.now() - st.shownAt);
+    starBtn.disabled = true;
+    starBtn.classList.add('wfx-claimed');
+    const { x, y } = starPos(st);
+    for (let i = 0; i < 26; i++) {
+        const a = rand() * Math.PI * 2, sp = 40 + rand() * 90;
+        sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 1.6, gold: rand() < 0.6 });
+    }
+    endStarLater(st, 380);
 
-  const token = typeof tokenUser !== 'undefined' ? tokenUser : null;   // eslint-disable-line no-undef
-  const uid = typeof userID !== 'undefined' ? userID : null;           // eslint-disable-line no-undef
-  if (!token || !uid) { toast(STAR.messages.loggedOut); return; }
-  const base = typeof url !== 'undefined' ? url : '';                  // eslint-disable-line no-undef
+    const token = typeof tokenUser !== 'undefined' ? tokenUser : null;   // eslint-disable-line no-undef
+    const uid = typeof userID !== 'undefined' ? userID : null;           // eslint-disable-line no-undef
+    if (!token || !uid) { toast(STAR.messages.loggedOut); return; }
+    const base = typeof url !== 'undefined' ? url : '';                  // eslint-disable-line no-undef
 
-  try {
-    const res = await fetch(base + STAR.claimPath, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ Token: token, UserId: uid, StarId: st.id }),
-    });
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* empty / non-JSON body */ }
-    if (res.ok && (!data || data.ok !== false)) toast((data && data.message) || STAR.messages.found);
-    else toast((data && data.message) || STAR.messages.failed);
-  } catch (_) {
-    toast(STAR.messages.offline);
-  }
+    try {
+        const res = await fetch(base + STAR.claimPath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ Token: token, UserId: uid, StarId: st.id, ClientDelayMs: clientDelayMs }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { /* empty / non-JSON body */ }
+
+        if (res.ok && data && data.claimed) {
+            toast(data.reward > 1 ? `You found ${data.reward} stars` : STAR.messages.found);
+            // { claimed, reward, stars, starsClaimed } — hook your star counter / cosmetics UI to this
+            window.dispatchEvent(new CustomEvent('winterfx:starclaimed', { detail: data }));
+        } else {
+            // 5xx: the server rolled back, so the star is still pending; let the next poll drop it again.
+            if (res.status >= 500) starState.seen.delete(String(st.id));
+            toast(STAR.messages.failed);
+        }
+    } catch (_) {
+        starState.seen.delete(String(st.id));   // never reached the server; the next poll can resend it
+        toast(STAR.messages.offline);
+    }
 }
 starBtn.addEventListener('click', claimStar);
 starBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+
 
 /* =========================================================================
    LOOP / LIFECYCLE
@@ -614,7 +712,8 @@ function start() {
 }
 
 function stop() {
-  cancelAnimationFrame(raf); raf = 0;
+cancelAnimationFrame(raf); raf = 0;
+starState.queue.forEach((s) => starState.seen.delete(String(s.id)));
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, spriteCanvas.width, spriteCanvas.height);
   if (glOK) gl.clear(gl.COLOR_BUFFER_BIT);

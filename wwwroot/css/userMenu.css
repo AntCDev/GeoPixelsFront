@@ -1,0 +1,125 @@
+/* =====================================================================
+   userMenu.css — styles for the User Menu (inspect + customize) and the
+   decoration shop. Load after Tailwind.
+   ===================================================================== */
+
+.pixel-perfect {
+    image-rendering: -moz-crisp-edges;
+    image-rendering: -webkit-crisp-edges;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+}
+
+.um-scroll::-webkit-scrollbar { width: 6px; }
+.um-scroll::-webkit-scrollbar-thumb { background-color: #d1d5db; border-radius: 9999px; }
+.um-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* Overlay open/close animation */
+#userMenuOverlay { transition: opacity .15s ease; }
+#userMenuOverlay.um-closed { opacity: 0; pointer-events: none; }
+#userMenuOverlay .um-panel { transition: transform .15s ease, opacity .15s ease; }
+#userMenuOverlay.um-closed .um-panel { transform: scale(.95); opacity: 0; }
+
+/* Placeholder behind pfp/banner when the user has no image there */
+.um-slot-bg { background: linear-gradient(180deg, #e5e7eb 0%, #cbd5e1 100%); }
+
+/* Pin button keeps a text label even if toggleFavorite() rewrites textContent */
+.um-pin::after { content: "Pin"; margin-left: .375rem; font-size: .875rem; }
+
+/* Headroom above the strip for tall pfp decorations (set inline by JS) */
+.um-strip { padding-top: .5rem; transition: padding-top .15s; }
+
+/* =====================================================================
+   DECORATIONS — overlays on the same pixel grid as the art.
+   Offsets are in units of 1/16 of the pfp slot.
+   ===================================================================== */
+.deco-layer   { position: absolute; pointer-events: none; }
+.deco-hat     { left: -6.25%; top: -43.75%; width: 106.25%; height: 75%;  z-index: 20; filter: drop-shadow(0 2px 0 rgba(0,0,0,.2)); }
+.deco-antlers { left: -6.25%; top: -25%;    width: 112.5%;  height: 37.5%; z-index: 20; }
+.deco-holly   { right: -6.25%; top: -6.25%; width: 56.25%;  height: 37.5%; z-index: 20; filter: drop-shadow(0 2px 0 rgba(0,0,0,.2)); }
+.deco-frame   { inset: 0; width: 100%; height: 100%; z-index: 15; }
+
+/* =====================================================================
+   EFFECTS — pure CSS. --u = one "effect pixel" (1/48 of slot height),
+   so pfp and banner effects share the same grid.
+   ===================================================================== */
+.fx { position: absolute; inset: 0; z-index: 10; pointer-events: none; overflow: hidden; container-type: size; }
+.fx > i { position: absolute; display: block; --u: calc(100cqh / 48); }
+
+/* Snow */
+.fx-snow > i { width: var(--u); height: var(--u); background: #fff; box-shadow: 0 0 0 calc(var(--u) * .3) rgba(110,145,190,.55); top: -5%;
+               animation: fx-fall var(--d) steps(24) infinite, fx-sway calc(var(--d) / 2) steps(2) infinite alternate; animation-delay: var(--delay); }
+.fx-snow > i.big { width: calc(var(--u) * 2); height: calc(var(--u) * 2); }
+@keyframes fx-fall { to { top: 105%; } }
+@keyframes fx-sway { to { margin-left: var(--u); } }
+
+/* Starry night: dusk tint + twinkling pixel stars */
+.fx-stars { background: linear-gradient(180deg, rgba(14,20,64,.55) 0%, rgba(14,20,64,.25) 45%, transparent 75%); }
+.fx-stars > i, .fx-sparkle > i {
+    width: var(--u); height: var(--u); background: var(--c);
+    box-shadow: 0 calc(var(--u) * -1) var(--c), 0 var(--u) var(--c), calc(var(--u) * -1) 0 var(--c), var(--u) 0 var(--c);
+    animation: fx-twinkle var(--d) steps(1) infinite; animation-delay: var(--delay);
+}
+.fx-stars > i { --c: #fff8d8; }
+.fx-stars > i.dot { box-shadow: none; }
+@keyframes fx-twinkle { 0%,100% { opacity: 1; } 40% { opacity: .35; } 55% { opacity: 0; } 70% { opacity: .6; } }
+
+/* Golden sparkles */
+.fx-sparkle > i { --c: #ffd75e; filter: drop-shadow(0 0 calc(var(--u) * .8) rgba(255,200,60,.8)); animation-name: fx-pop; }
+@keyframes fx-pop { 0%,100% { transform: scale(0); } 20% { transform: scale(1); } 40% { transform: scale(.5); } 60% { transform: scale(0); } }
+
+/* Aurora */
+.fx-aurora::before {
+    content: ""; position: absolute; inset: 0 0 35% 0;
+    background: repeating-linear-gradient(100deg, rgba(80,255,170,0) 0 8%, rgba(80,255,170,.45) 8% 12%, rgba(140,110,255,.35) 12% 16%, rgba(80,255,170,0) 16% 26%);
+    background-size: 200% 100%; mix-blend-mode: screen;
+    -webkit-mask: linear-gradient(180deg, #000, transparent); mask: linear-gradient(180deg, #000, transparent);
+    animation: fx-aurora 8s steps(32) infinite;
+}
+@keyframes fx-aurora { to { background-position: -200% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+    .fx > i, .fx-aurora::before { animation-duration: 0s !important; animation-iteration-count: 1 !important; }
+}
+
+/* =====================================================================
+   BADGES (section is hidden for now — styles kept for later)
+   ===================================================================== */
+.um-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px; border-radius: 7px;
+            font-size: 12px; font-weight: 800; letter-spacing: .02em; white-space: nowrap;
+            border: 2px solid rgba(0,0,0,.18); box-shadow: inset 0 -2px 0 rgba(0,0,0,.15), 0 2px 0 rgba(0,0,0,.15); }
+.um-b-captain  { background: #24345f; color: #ffd96b; }
+.um-b-mod      { background: #facc15; color: #1f2937; }
+.um-b-banned   { background: #ef4444; color: #fff; }
+.um-b-punished { background: #f87171; color: #fff; }
+
+/* =====================================================================
+   PICKER TILES + SHOP CARDS
+   ===================================================================== */
+.um-tile { position: relative; }
+.um-tile.on { box-shadow: 0 0 0 2px #3b82f6; border-color: #3b82f6; }
+.um-tile.on::after { content: "✓"; position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 9999px;
+                     background: #3b82f6; color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center; z-index: 40; }
+.um-tile.locked .um-thumb { filter: saturate(.35) opacity(.7); }
+.um-tile.locked::before { content: "🔒"; position: absolute; top: 4px; left: 5px; font-size: 11px; z-index: 40; }
+.um-thumb { position: relative; }
+.um-thumb-pfp    { width: 56px;  height: 56px; margin-top: 22px; }
+.um-thumb-banner { width: 112px; height: 56px; margin-top: 4px; }
+
+
+
+
+@media (max-width: 767px) {
+    /* Clear the iOS home indicator */
+    #bottomControls {
+        bottom: max(0.5rem, env(safe-area-inset-bottom));
+    }
+}
+
+#paintLayerOptionsMobile::-webkit-scrollbar {
+    display: none;
+}
+
+#mobileColorsToggle [data-chevron] {
+    transition: transform 150ms ease-out;
+}
