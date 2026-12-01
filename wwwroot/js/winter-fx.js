@@ -116,10 +116,9 @@ const TOGGLE_BUTTON_ID = 'winterToggle';
    STATE / PREFS
    ========================================================================= */
 
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const S = {
   enabled: true,
-  layers: { sprites: !reducedMotion, atmo: !reducedMotion, frost: true, tint: true },
+  layers: { sprites: true, atmo: true, frost: true, tint: true },
 };
 try {
   const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -192,26 +191,42 @@ function toast(msg) {
 
 const pool = ICONS.filter((e) => e.weight > 0).map((e) => ({ ...e, img: null, ready: false }));
 let iconsLoaded = false;
+//function loadIcons() {
+//  if (iconsLoaded) return;
+//  iconsLoaded = true;
+//  for (const e of pool) {
+//    e.img = new Image();
+//    e.img.decoding = 'async';
+//    e.img.onload = () => { e.ready = true; };
+//    e.img.onerror = () => console.warn('[WinterFX] failed to load', e.src);
+//    e.img.src = e.src;
+//  }
+//  starImg.src = STAR.src;
+//}
+
+let iconsPending = 0;
 function loadIcons() {
-  if (iconsLoaded) return;
-  iconsLoaded = true;
-  for (const e of pool) {
-    e.img = new Image();
-    e.img.decoding = 'async';
-    e.img.onload = () => { e.ready = true; };
-    e.img.onerror = () => console.warn('[WinterFX] failed to load', e.src);
-    e.img.src = e.src;
-  }
-  starImg.src = STAR.src;
+    if (iconsLoaded) return;
+    iconsLoaded = true;
+    iconsPending = pool.length;
+    for (const e of pool) {
+        e.img = new Image();
+        e.img.decoding = 'async';
+        e.img.onload = () => { e.ready = true; iconsPending--; };
+        e.img.onerror = () => { console.warn('[WinterFX] failed to load', e.src); iconsPending--; };
+        e.img.src = e.src;
+    }
+    starImg.src = STAR.src;
 }
 
 function pickIcon() {
-  let total = 0;
-  for (const e of pool) if (e.ready) total += e.weight;
-  if (total <= 0) return null;
-  let r = rand() * total;
-  for (const e of pool) if (e.ready && (r -= e.weight) < 0) return e;
-  return null;
+    if (iconsPending > 0) return null;   // wait until every icon has loaded or failed
+    let total = 0;
+    for (const e of pool) if (e.ready) total += e.weight;
+    if (total <= 0) return null;
+    let r = rand() * total;
+    for (const e of pool) if (e.ready && (r -= e.weight) < 0) return e;
+    return null;
 }
 
 /* =========================================================================

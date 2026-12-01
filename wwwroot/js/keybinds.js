@@ -235,9 +235,11 @@ function handleKeyUp(event) {
 function performShortcutAction(action) {
     switch (action) {
         // --- Drawing Tools ---
-        case 'primaryMode': document.getElementById('togglePrimaryModeBtn')?.click(); break;
-        case 'brushMode': document.getElementById('toggleBrushModeBtn')?.click(); break;
-        case 'eyedropper': document.getElementById('toggleEyedropper')?.click(); break;
+        // Call the state functions directly instead of clicking buttons, so the
+        // result doesn't depend on which button/handler is wired to what.
+        case 'primaryMode': togglePrimaryMode(); break;
+        case 'brushMode': toggleBrushMode(); break;
+        case 'eyedropper': toggleEyedropperMode(); break;
 
         // --- Brush Presets & Reset ---
         case 'brushPreset1': loadBrushFromPreset(0); break;
@@ -288,10 +290,24 @@ function setupShortcutListeners() {
     // Start clean in case modes changed while something was held
     resetKeyboardState();
 
-    document.removeEventListener('keydown', handleKeyDown);
-    document.removeEventListener('keyup', handleKeyUp);
-    window.removeEventListener('blur', resetKeyboardState);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    // Remove whatever was attached last time *by reference we stored*, not by
+    // name. If this file is ever loaded twice, or an older handleKeyDown was
+    // attached before this one redefined the name, removing by name misses
+    // the old listener and every key fires twice (toggles cancel out).
+    const prev = window.__keyboardListeners;
+    if (prev) {
+        document.removeEventListener('keydown', prev.keydown);
+        document.removeEventListener('keyup', prev.keyup);
+        window.removeEventListener('blur', prev.blur);
+        document.removeEventListener('visibilitychange', prev.visibility);
+    }
+
+    window.__keyboardListeners = {
+        keydown: handleKeyDown,
+        keyup: handleKeyUp,
+        blur: resetKeyboardState,
+        visibility: handleVisibilityChange,
+    };
 
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('keyup', handleKeyUp);

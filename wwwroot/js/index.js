@@ -2444,6 +2444,7 @@ async function init() {
     document.getElementById("toggleAppeals").classList.add("hidden")
     document.getElementById("guildMenuBtn").classList.add("hidden")
     document.getElementById("toggleModMail").classList.add("hidden");
+    document.getElementById("logoutBtn").classList.add("hidden");
     document.getElementById("toggleNotifications").classList.add("hidden");
     document.getElementById("openClearAreaToolBtn").classList.add("hidden")
     document.getElementById("openRollbackAreaToolBtn").classList.add("hidden")
@@ -2628,6 +2629,7 @@ async function logIn(data) {
     document.getElementById("toggleUser").classList.remove("hidden");
     document.getElementById("guildMenuBtn").classList.remove("hidden");
     document.getElementById("toggleModMail").classList.remove("hidden");
+    document.getElementById("logoutBtn").classList.remove("hidden");
     document.getElementById("toggleNotifications").classList.remove("hidden");
 
 
@@ -2759,6 +2761,7 @@ function logOut(reason = "Your session has expired. Please log in again.") {
     document.getElementById("g_id_signin").classList.remove("hidden");
     document.getElementById("toggleUser").classList.add("hidden");
     document.getElementById("toggleModMail").classList.add("hidden");
+    document.getElementById("logoutBtn").classList.add("hidden");
     document.getElementById("toggleNotifications").classList.add("hidden");
     document.getElementById("guildMenuBtn").classList.add("hidden");
     document.getElementById("commitBtn").title = "You must be logged in to paint.";
@@ -6496,234 +6499,6 @@ window.addEventListener('click', (event) => {
         closeAllDropdowns();
     }
 });
-
-
-function toggleKeybindsModal(show) {
-    const overlay = document.getElementById("keybindsModal");
-    const panel = document.getElementById("keybindsPanel");
-
-    if (!overlay || !panel) return;
-
-    const isHidden = overlay.classList.contains("hidden");
-
-    if (show && isHidden) {
-        // Populate the form with current settings right before showing
-        populateKeybindsForm();
-
-        overlay.classList.remove("hidden");
-        setTimeout(() => {
-            panel.classList.remove("scale-95", "opacity-0");
-            panel.classList.add("scale-100", "opacity-100");
-        }, 10);
-    } else if (!show && !isHidden) {
-        panel.classList.add("scale-95", "opacity-0");
-        panel.classList.remove("scale-100", "opacity-100");
-        setTimeout(() => {
-            overlay.classList.add("hidden");
-        }, 200);
-    }
-}
-function populateKeybindsForm() {
-    const keybinds = userConfig.keybinds || defaultConfig.keybinds;
-
-    for (const action in keybinds) {
-        const element = document.getElementById(`keybind-${action}`);
-        if (element) {
-            element.value = keybinds[action];
-        } else {
-            console.warn(`Element with ID 'keybind-${action}' not found for populating form.`);
-        }
-    }
-}
-function saveKeybinds() {
-    const newKeybinds = {};
-
-    // Loop over the default keys to ensure we capture all defined actions
-    for (const action in defaultConfig.keybinds) {
-        const element = document.getElementById(`keybind-${action}`);
-        if (element) {
-            let value = element.value;
-            // Sanitize input values: trim whitespace and convert to uppercase
-            if (element.tagName === 'INPUT') {
-                value = value.trim().toUpperCase() || defaultConfig.keybinds[action]; // Fallback if empty
-            }
-            newKeybinds[action] = value;
-        }
-    }
-
-    userConfig.keybinds = newKeybinds;
-    localStorage.setItem('userConfig', JSON.stringify(userConfig));
-
-    showAlert("Success", "Keybinds have been saved!");
-    setupShortcutListeners();
-
-    toggleKeybindsModal(false); // Close the modal
-    saveConfigServer();
-
-}
-
-function getStandardizedKey(event) {
-    console.log(event.code)
-    const code = event.code;
-
-    // 1. Handle Letters (e.g., 'KeyW' -> 'w')
-    // This allows WASD to work regardless of keyboard language
-    if (code.startsWith('Key')) {
-        return code.slice(3).toLowerCase();
-    }
-
-    // 2. Handle Digits (e.g., 'Digit1' -> '1')
-    // Useful if you have number shortcuts and users have different number row layouts
-    if (code.startsWith('Digit')) {
-        return code.slice(5);
-    }
-
-    // 3. Handle Space explicitly
-    if (code === 'Space') {
-        return ' ';
-    }
-
-    // 4. Fallback: For special keys (Shift, Enter, ArrowUp, etc.), use the default value.
-    // event.key handles modifiers (Shift) better than event.code (ShiftLeft/ShiftRight)
-    return event.key;
-}
-function performShortcutAction(action) {
-    switch (action) {
-        // --- Drawing Tools ---
-        case 'primaryMode': document.getElementById('togglePrimaryModeBtn')?.click(); break;
-        case 'brushMode': document.getElementById('toggleBrushModeBtn')?.click(); break;
-        case 'eyedropper': document.getElementById('toggleEyedropper')?.click(); break;
-
-        // --- Brush Presets & Reset (Linked to Button Logic) ---
-        case 'brushPreset1': loadBrushFromPreset(0); break;
-        case 'brushPreset2': loadBrushFromPreset(1); break;
-        case 'brushPreset3': loadBrushFromPreset(2); break;
-        case 'brushPreset4': loadBrushFromPreset(3); break;
-        case 'brushPreset5': loadBrushFromPreset(4); break;
-        case 'brushReset': resetBrush(); break;
-
-        // --- Menu Items ---
-        case 'help': document.getElementById('openWelcome')?.click(); break;
-        case 'user': document.getElementById('toggleUser')?.click(); break;
-        case 'favorites': document.getElementById('toggleFavoritesMenuBtn')?.click(); break;
-
-        // --- Image Tools ---
-        case 'ghost': document.getElementById('loadGhostImageBtn')?.click(); break;
-        case 'pixelator': document.getElementById('toggleDitherer')?.click(); break;
-
-        // --- Moderation Tools ---
-        case 'reports': document.getElementById('toggleReports')?.click(); break;
-        case 'appeals': document.getElementById('toggleAppeals')?.click(); break;
-
-        // --- Zoom Controls ---
-        case 'zoomIn': document.getElementById('zoomIn')?.click(); break;
-        case 'zoomOut': document.getElementById('zoomOut')?.click(); break;
-
-        default:
-            console.warn(`Unknown shortcut action: ${action}`);
-    }
-}
-
-function handleKeyDown(event) {
-    // 1. Guard Clause: Ignore shortcuts if typing in an input field.
-    const activeElement = document.activeElement;
-    if (activeElement && (activeElement.tagName === 'INPUT' || activeElement.tagName === 'TEXTAREA' || activeElement.isContentEditable)) {
-        return;
-    }
-
-    // --- CHANGE STARTS HERE ---
-    // Instead of using event.key directly, we pass it through our conversion layer
-    const pressedKey = getStandardizedKey(event);
-    // --- CHANGE ENDS HERE ---
-
-    const pressedKeyLower = pressedKey.toLowerCase();
-
-    // Determine the configured modifier key ('Shift' or ' ')
-    const modifierKeyString = userConfig.keybinds.lineModifier == 0 ? 'Shift' : ' ';
-
-    // 2. Handle Modifier Key Press (Hold)
-    if (pressedKey === modifierKeyString) {
-        if (!shiftDown) {
-            shiftDown = true;
-        }
-        event.preventDefault();
-        return;
-    }
-
-    // 3. Handle Panning Key Press (Stateful)
-    const panDirection = panKeyMap[pressedKeyLower];
-    if (panDirection) {
-        panKeyState[panDirection] = true;
-        event.preventDefault();
-        return;
-    }
-
-    // 4. Handle Regular Action Key Press (Stateless)
-    const action = keybindMap[pressedKeyLower];
-    if (action) {
-        performShortcutAction(action);
-        event.preventDefault();
-    }
-}
-
-
-function handleKeyUp(event) {
-    // --- CHANGE STARTS HERE ---
-    const pressedKey = getStandardizedKey(event);
-    // --- CHANGE ENDS HERE ---
-
-    const pressedKeyLower = pressedKey.toLowerCase();
-    const modifierKeyString = userConfig.keybinds.lineModifier == 0 ? 'Shift' : ' ';
-
-    // 1. Handle Modifier Key Release
-    if (pressedKey === modifierKeyString) {
-        shiftDown = false;
-    }
-
-    // 2. Handle Panning Key Release
-    const panDirection = panKeyMap[pressedKeyLower];
-    if (panDirection) {
-        panKeyState[panDirection] = false;
-    }
-}
-
-
-function setupShortcutListeners() {
-    // 1. Build the reverse maps for quick O(1) lookups in the event handlers.
-    keybindMap = {};
-    panKeyMap = {}; // Reset pan map
-    const panActions = ['panUp', 'panDown', 'panLeft', 'panRight'];
-
-    for (const action in userConfig.keybinds) {
-        const value = userConfig.keybinds[action];
-
-        // --- FIX ---
-        // Skip this iteration if the value is not a string (e.g., for lineModifier which is a number).
-        if (typeof value !== 'string') {
-            continue;
-        }
-
-        const key = value.toLowerCase();
-
-        if (panActions.includes(action)) {
-            // Map the configured pan key to a direction ('up', 'down', etc.)
-            const direction = action.replace('pan', '').toLowerCase();
-            panKeyMap[key] = direction;
-        } else {
-            // Regular action keybinds (no need to check for lineModifier again)
-            keybindMap[key] = action;
-        }
-    }
-
-    // 2. Remove old listeners to prevent them from stacking up.
-    document.removeEventListener('keydown', handleKeyDown);
-    document.removeEventListener('keyup', handleKeyUp);
-
-    // 3. Add the fresh, unified listeners.
-    document.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('keyup', handleKeyUp);
-}
-
 
 
 const isBlockingFingerprint = isCanvasFingerprintProtected();
