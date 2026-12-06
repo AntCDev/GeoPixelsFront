@@ -386,6 +386,17 @@ async function submitReport() {
 
         debugLog.push(`Coords OK: ${centerX},${centerY}`);
 
+        // --- NEW: capture exactly what the reporter is looking at ---
+        // Same source as findInspectHit(), so the evidence matches what "inspect" resolved.
+        const visibleStack = getVisibleLayerStack();
+        const visibleEventIds = visibleStack
+            .filter(l => l.eventId > 0)
+            .map(l => l.eventId)
+            .sort((a, b) => a - b);
+        const baseVisible = visibleStack.some(l => l.eventId === 0);
+
+        debugLog.push(`Layers: base=${baseVisible} events=[${visibleEventIds.join(",")}]`);
+
         const convertedFiles = [];
         let fileIndex = 0;
 
@@ -429,6 +440,9 @@ async function submitReport() {
         formData.append("Comment", comment);
         formData.append("CenterX", centerX);
         formData.append("CenterY", centerY);
+        // --- NEW ---
+        formData.append("EventIds", visibleEventIds.join(","));   // "" when no event layer is on
+        formData.append("BaseVisible", baseVisible ? "1" : "0");
 
         debugLog.push("FormData base fields added");
 
@@ -454,7 +468,6 @@ async function submitReport() {
         }
 
         debugLog.push("Before Server Call");
-        //const result = await response.json();
         let text = "";
         try {
             text = await response.text();
@@ -463,9 +476,6 @@ async function submitReport() {
         } catch (eR2) {
             debugLog.push("response.text() FAILED: " + eR2.message);
         }
-
-        //debugLog.push("Raw response: " + result);
-        //debugLog.push("Response JSON parsed");
 
         showAlert("Success", "Report submitted successfully. Thank you!");
         closeReportForm();

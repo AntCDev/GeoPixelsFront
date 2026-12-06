@@ -1,11 +1,39 @@
+﻿const MOD_LAYERS = {
+    0: { name: "Base canvas", eventId: null },
+    1: { name: "Christmas", eventId: 1 },
+};
+
 let areaClearPoint1 = null;
 let rollbackAreaPoint1 = null;
+
+function populateClearLayerSelect() {
+    const select = document.getElementById("clearLayerSelect");
+    if (!select || select.options.length) return;
+    for (const [id, layer] of Object.entries(MOD_LAYERS)) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = `${id} - ${layer.name}`;
+        select.appendChild(opt);
+    }
+}
+
+function getSelectedClearLayer() {
+    const id = parseInt(document.getElementById("clearLayerSelect").value, 10);
+    return { id, ...MOD_LAYERS[id] };
+}
+
+function setClearResult(text, state) {
+    const box = document.getElementById("clearResultBox");
+    box.textContent = text;
+    box.className = box.dataset.baseClass + (state ? " " + state : "");
+}
 
 function toggleClearAreaTool(show) {
     const modal = document.getElementById("clearAreaModal");
     const selectBtn = document.getElementById('initiateAreaSelectBtn');
 
     if (show) {
+        populateClearLayerSelect();
         modal.classList.remove("hidden");
         setTimeout(() => {
             modal.classList.remove("opacity-0", "scale-95");
@@ -14,9 +42,8 @@ function toggleClearAreaTool(show) {
         modal.classList.add("opacity-0", "scale-95");
         setTimeout(() => {
             modal.classList.add("hidden");
-        }, 150); // Match transition duration
+        }, 150);
 
-        // Also, cancel the selection mode if it's active
         if (appState.toolMode === 'areaClearSelect') {
             setToolMode('none');
             selectBtn.innerText = "Select on Map (2 Clicks)";
@@ -26,19 +53,18 @@ function toggleClearAreaTool(show) {
         }
     }
 }
+
 function initiateAreaSelect() {
     const selectBtn = document.getElementById('initiateAreaSelectBtn');
 
     if (appState.toolMode === 'areaClearSelect') {
-        // --- Cancel Selection ---
-        setToolMode('none'); // Assumes setToolMode exists
+        setToolMode('none');
         selectBtn.innerText = "Select on Map (2 Clicks)";
         selectBtn.classList.remove('bg-red-500', 'hover:bg-red-600');
         selectBtn.classList.add('bg-blue-500', 'hover:bg-blue-600');
         areaClearPoint1 = null;
         showAlert("Selection Canceled", "Area selection has been canceled.");
     } else {
-        // --- Start Selection ---
         setToolMode('areaClearSelect');
         areaClearPoint1 = null;
         document.getElementById('clearPoint1Input').value = "";
@@ -47,71 +73,56 @@ function initiateAreaSelect() {
         selectBtn.classList.remove('bg-blue-500', 'hover:bg-blue-600');
         selectBtn.classList.add('bg-red-500', 'hover:bg-red-600');
         showAlert("Select Area", "Click the first corner on the map.");
-        toggleClearAreaTool(true); // Ensure modal is open
+        toggleClearAreaTool(true);
     }
 }
 
 function toggleEraseMode() {
     const isSpecificUser = document.getElementById("modeSpecificUser").checked;
-    const targetUserContainer = document.getElementById("targetUserContainer");
-
-    if (isSpecificUser) {
-        targetUserContainer.style.display = "block";
-    } else {
-        targetUserContainer.style.display = "none";
-    }
+    document.getElementById("targetUserContainer").style.display = isSpecificUser ? "block" : "none";
 }
 
 async function confirmClearArea() {
-    const point1 = document.getElementById("clearPoint1Input").value;
-    const point2 = document.getElementById("clearPoint2Input").value;
-    const resultBox = document.getElementById("clearResultBox");
-
+    const point1 = document.getElementById("clearPoint1Input").value.trim();
+    const point2 = document.getElementById("clearPoint2Input").value.trim();
     const isSpecificUser = document.getElementById("modeSpecificUser").checked;
-    const targetUserId = document.getElementById("targetUserIdInput").value;
+    const targetUserId = document.getElementById("targetUserIdInput").value.trim();
+    const layer = getSelectedClearLayer();
 
     if (!point1 || !point2) {
-        resultBox.textContent = "Error: Both corner coordinates are required.";
-        resultBox.className = "error";
+        setClearResult("Error: Both corner coordinates are required.", "error");
+        return;
+    }
+    if (!layer.name) {
+        setClearResult("Error: Select a valid layer.", "error");
         return;
     }
 
-    let confirmationMessage = "";
-
-    // Validate and build the specific warning message based on mode
+    let confirmationMessage;
     if (isSpecificUser) {
         if (!targetUserId) {
-            resultBox.textContent = "Error: A Target User ID is required.";
-            resultBox.className = "error";
+            setClearResult("Error: A Target User ID is required.", "error");
             return;
         }
-        confirmationMessage = `Are you sure you want to PERMANENTLY delete all pixels belonging to User ID ${targetUserId} between ${point1} and ${point2}?`;
+        confirmationMessage = `[Layer ${layer.id}: ${layer.name}] Are you sure you want to PERMANENTLY delete all pixels belonging to User ID ${targetUserId} between ${point1} and ${point2}?`;
     } else {
-        confirmationMessage = `DANGER: Are you sure you want to delete ALL pixels between ${point1} and ${point2} regardless of user? This cannot be undone.`;
+        confirmationMessage = `DANGER [Layer ${layer.id}: ${layer.name}]: Are you sure you want to delete ALL pixels between ${point1} and ${point2} regardless of user? This cannot be undone.`;
     }
 
-    const confirmation = await showQuestion(
-        confirmationMessage,
-        "Yes, Execute Erase",
-        "Cancel"
-    );
-
+    const confirmation = await showQuestion(confirmationMessage, "Yes, Execute Erase", "Cancel");
     if (confirmation) {
-        await executeClearArea(point1, point2, isSpecificUser, targetUserId);
+        await executeClearArea(point1, point2, isSpecificUser, targetUserId, layer.id);
     }
 }
 
-async function executeClearArea(point1, point2, isSpecificUser, targetUserId) {
-    const resultBox = document.getElementById("clearResultBox");
-    resultBox.textContent = "Processing...";
-    resultBox.className = "result-processing";
+async function executeClearArea(point1, point2, isSpecificUser, targetUserId, layerId) {
+    setClearResult("Processing...", "result-processing");
 
     const token = tokenUser;
     const moderatorId = userID;
 
     if (!token || !moderatorId) {
-        resultBox.textContent = "Error: You must be logged in as a moderator to use this tool.";
-        resultBox.className = "error";
+        setClearResult("Error: You must be logged in as a moderator to use this tool.", "error");
         return;
     }
 
@@ -120,127 +131,166 @@ async function executeClearArea(point1, point2, isSpecificUser, targetUserId) {
     formData.append("moderatorId", moderatorId);
     formData.append("point1", point1);
     formData.append("point2", point2);
-
-    // Append the target user ID only if that mode is selected
+    formData.append("layer", layerId);
     if (isSpecificUser) {
         formData.append("targetUserId", targetUserId);
     }
 
-    // Determine the correct endpoint based on the selected mode
     const targetEndpoint = isSpecificUser ? "/ClearPixelAreaByUser" : "/ClearPixelArea";
 
     try {
-        const response = await fetch(url + targetEndpoint, {
-            method: "POST",
-            body: formData
-        });
-
+        const response = await fetch(url + targetEndpoint, { method: "POST", body: formData });
         const responseText = await response.text();
 
         if (!response.ok) {
-            resultBox.textContent = `Error ${response.status}: ${responseText}`;
-            resultBox.className = "error";
+            setClearResult(`Error ${response.status}: ${responseText}`, "error");
         } else {
             const data = JSON.parse(responseText);
-            resultBox.textContent = JSON.stringify(data, null, 2);
-            resultBox.className = "success";
-            showAlert("Success", "Erase command executed. Map will refresh.");
+            setClearResult(JSON.stringify(data, null, 2), "success");
+            showAlert("Success", `Erase executed on ${MOD_LAYERS[layerId].name}. Map will refresh.`);
         }
     } catch (err) {
-        resultBox.textContent = "Request failed: " + err.message;
-        resultBox.className = "error";
+        setClearResult("Request failed: " + err.message, "error");
     }
 }
 
 makeDraggable(document.getElementById("clearAreaModal"));
 
-async function executeRollbackAllPixelsByUser(targetUserId, attributeToModerator = true) {
-    // 1. --- CONFIRMATION PROMPT ---
-    if (!confirm(`Are you absolutely sure you want to globally ROLLBACK all pixels for user ${targetUserId}? This action cannot be undone.`)) {
-        console.log("Global rollback cancelled by moderator.");
-        return; // Exit the function if they click 'Cancel'
+function populateGlobalRollbackLayerSelect() {
+    const select = document.getElementById("globalRollbackLayerSelect");
+    if (!select || select.options.length) return;
+    for (const [id, layer] of Object.entries(MOD_LAYERS)) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = `${id} - ${layer.name}`;
+        select.appendChild(opt);
     }
+    updateGlobalRollbackLayerHints();
+}
 
-    // You might want to use a specific ID like "rollbackResultBox" in your HTML
-    const resultBox = document.getElementById("clearResultBox");
+function getSelectedGlobalRollbackLayer() {
+    const id = parseInt(document.getElementById("globalRollbackLayerSelect").value, 10);
+    return { id, ...MOD_LAYERS[id] };
+}
 
-    if (resultBox) {
-        resultBox.textContent = "Processing Global Rollback...";
-        resultBox.className = "result-processing";
+function updateGlobalRollbackLayerHints() {
+    const layer = getSelectedGlobalRollbackLayer();
+    const isEvent = layer.eventId != null;
+    document.getElementById("globalRollbackNoHistoryHint").textContent = isEvent
+        ? "Pixels with no earlier owner are erased (the event layer starts empty)."
+        : "Pixels with no earlier owner are cleared and attributed to you.";
+}
+
+function setGlobalRollbackResult(text, state) {
+    const box = document.getElementById("globalRollbackResultBox");
+    box.textContent = text;
+    box.className = box.dataset.baseClass + (state ? " " + state : "");
+}
+
+function toggleGlobalRollbackTool(show) {
+    const modal = document.getElementById("globalRollbackModal");
+
+    if (show) {
+        populateGlobalRollbackLayerSelect();
+        modal.classList.remove("hidden");
+        setTimeout(() => {
+            modal.classList.remove("opacity-0", "scale-95");
+        }, 10);
     } else {
-        console.log("Processing Global Rollback...");
+        modal.classList.add("opacity-0", "scale-95");
+        setTimeout(() => {
+            modal.classList.add("hidden");
+        }, 150);
+    }
+}
+
+async function confirmGlobalRollback() {
+    const targetUserId = document.getElementById("globalRollbackTargetUserIdInput").value.trim();
+    const confirmUserId = document.getElementById("globalRollbackConfirmUserIdInput").value.trim();
+    const attributeEl = document.getElementById("globalRollbackAttributionCheckbox");
+    const layer = getSelectedGlobalRollbackLayer();
+
+    setGlobalRollbackResult("Waiting for action...", "");
+
+    if (!targetUserId || !Number.isInteger(Number(targetUserId)) || Number(targetUserId) <= 0) {
+        setGlobalRollbackResult("Error: A valid Target User ID is required.", "error");
+        return;
+    }
+    if (confirmUserId !== targetUserId) {
+        setGlobalRollbackResult("Error: The confirmation ID does not match the Target User ID.", "error");
+        return;
+    }
+    if (!layer.name) {
+        setGlobalRollbackResult("Error: Select a valid layer.", "error");
+        return;
     }
 
-    // Assuming these are globally scoped variables in your frontend
+    const confirmation = await showQuestion(
+        `ARE YOU ABSOLUTELY SURE?\n\nLayer ${layer.id}: ${layer.name}\n\nYou are about to GLOBALLY roll back every pixel User ID ${targetUserId} owns on this layer, across the entire canvas.\n\nTHIS CANNOT BE UNDONE.`,
+        "Yes, Global Rollback",
+        "Cancel"
+    );
+
+    if (confirmation) {
+        await executeRollbackAllPixelsByUser(
+            targetUserId,
+            layer.id,
+            attributeEl ? attributeEl.checked : true
+        );
+    }
+}
+
+async function executeRollbackAllPixelsByUser(targetUserId, layerId, attributeToModerator = true) {
+    const submitBtn = document.getElementById("globalRollbackSubmitBtn");
     const token = tokenUser;
     const moderatorId = userID;
 
-    // 2. --- VALIDATION ---
     if (!token || !moderatorId) {
-        const msg = "Error: You must be logged in as a moderator to use this tool.";
-        if (resultBox) {
-            resultBox.textContent = msg;
-            resultBox.className = "error";
-        } else { console.error(msg); }
+        setGlobalRollbackResult("Error: You must be logged in as a moderator to use this tool.", "error");
         return;
     }
 
-    if (!targetUserId) {
-        const msg = "Error: You must provide a targetUserId.";
-        if (resultBox) {
-            resultBox.textContent = msg;
-            resultBox.className = "error";
-        } else { console.error(msg); }
-        return;
-    }
+    setGlobalRollbackResult("Queueing global rollback...", "result-processing");
+    if (submitBtn) submitBtn.disabled = true;
 
-    // 3. --- JSON DATA (No FormData) ---
-    // The new C# endpoint expects a JSON body, not a multipart form
     const payload = {
         token: token,
         moderatorId: parseInt(moderatorId, 10),
         targetUserId: parseInt(targetUserId, 10),
+        layer: layerId,
         attributeToModerator: attributeToModerator
     };
 
-    // 4. --- EXECUTE REQUEST ---
     try {
         const response = await fetch(url + "/RollbackAllPixelsByUser", {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json" // Crucial for the backend JSON parser
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
         });
 
         const responseText = await response.text();
 
         if (!response.ok) {
-            const msg = `Error ${response.status}: ${responseText}`;
-            if (resultBox) {
-                resultBox.textContent = msg;
-                resultBox.className = "error";
-            } else { console.error(msg); }
-        } else {
-            const data = JSON.parse(responseText);
-            if (resultBox) {
-                resultBox.textContent = JSON.stringify(data, null, 2);
-                resultBox.className = "success";
-            } else { console.log("Success:", data); }
-
-            // Adjusted the success message to reflect the async queueing
-            if (typeof showAlert === "function") {
-                showAlert("Success", `Global rollback queued for user ${targetUserId}. It will process in the background.`);
-            }
+            setGlobalRollbackResult(`Error ${response.status}: ${responseText}`, "error");
+            return;
         }
+
+        const data = JSON.parse(responseText);
+        setGlobalRollbackResult(JSON.stringify(data, null, 2), "success");
+        document.getElementById("globalRollbackConfirmUserIdInput").value = "";
+
+        showAlert(
+            "Rollback Queued",
+            `Global rollback of user ${targetUserId} on ${MOD_LAYERS[layerId].name} is running in the background.\nThe result will be posted to the mod webhook when it finishes.`
+        );
     } catch (err) {
-        const msg = "Request failed: " + err.message;
-        if (resultBox) {
-            resultBox.textContent = msg;
-            resultBox.className = "error";
-        } else { console.error(msg); }
+        setGlobalRollbackResult("Request failed: " + err.message, "error");
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
     }
 }
+makeDraggable(document.getElementById("globalRollbackModal"));
+
 async function executeClearAllPixelsByUser(targetUserId) {
     // 1. --- CONFIRMATION PROMPT ---
     if (!confirm(`Are you absolutely sure you want to clear ALL pixels for user ${targetUserId}? This action cannot be undone.`)) {
@@ -1293,11 +1343,47 @@ makeDraggable(document.getElementById("warnUserModal"));
 
 
 
+function populateRollbackLayerSelect() {
+    const select = document.getElementById("rollbackLayerSelect");
+    if (!select || select.options.length) return;
+    for (const [id, layer] of Object.entries(MOD_LAYERS)) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = `${id} - ${layer.name}`;
+        select.appendChild(opt);
+    }
+    updateRollbackLayerHints();
+}
+
+function getSelectedRollbackLayer() {
+    const id = parseInt(document.getElementById("rollbackLayerSelect").value, 10);
+    return { id, ...MOD_LAYERS[id] };
+}
+
+// The two layers behave a little differently; tell the mod which rules apply.
+function updateRollbackLayerHints() {
+    const layer = getSelectedRollbackLayer();
+    const isEvent = layer.eventId != null;
+    document.getElementById("rollbackNoHistoryHint").textContent = isEvent
+        ? "Pixels with no prior history are erased (the event layer starts empty)."
+        : "Pixels with no prior history will be skipped.";
+    document.getElementById("rollbackRefundHint").textContent = isEvent
+        ? `If checked, the user's ${layer.name} event energy is credited directly, based on the server multiplier.`
+        : "If checked, the user will be granted an energy refund based on the server multiplier.";
+}
+
+function setRollbackResult(text, state) {
+    const box = document.getElementById("rollbackResultBox");
+    box.textContent = text;
+    box.className = box.dataset.baseClass + (state ? " " + state : "");
+}
+
 function toggleRollbackAreaTool(show) {
     const modal = document.getElementById("rollbackAreaModal");
     const selectBtn = document.getElementById('initiateRollbackAreaSelectBtn');
 
     if (show) {
+        populateRollbackLayerSelect();
         modal.classList.remove("hidden");
         setTimeout(() => {
             modal.classList.remove("opacity-0", "scale-95");
@@ -1306,9 +1392,8 @@ function toggleRollbackAreaTool(show) {
         modal.classList.add("opacity-0", "scale-95");
         setTimeout(() => {
             modal.classList.add("hidden");
-        }, 150); // Match transition duration
+        }, 150);
 
-        // Also, cancel the selection mode if it's active
         if (appState.toolMode === 'areaRollbackSelect') {
             setToolMode('none');
             selectBtn.innerText = "Select on Map (2 Clicks)";
@@ -1318,11 +1403,11 @@ function toggleRollbackAreaTool(show) {
         }
     }
 }
+
 function initiateRollbackAreaSelect() {
     const selectBtn = document.getElementById('initiateRollbackAreaSelectBtn');
 
     if (appState.toolMode === 'areaRollbackSelect') {
-        // --- Cancel Selection ---
         setToolMode('none');
         selectBtn.innerText = "Select on Map (2 Clicks)";
         selectBtn.classList.remove('bg-red-500', 'hover:bg-red-600');
@@ -1330,7 +1415,6 @@ function initiateRollbackAreaSelect() {
         rollbackAreaPoint1 = null;
         showAlert("Selection Canceled", "Area selection has been canceled.");
     } else {
-        // --- Start Selection ---
         setToolMode('areaRollbackSelect');
         rollbackAreaPoint1 = null;
         document.getElementById('rollbackPoint1Input').value = "";
@@ -1339,116 +1423,108 @@ function initiateRollbackAreaSelect() {
         selectBtn.classList.remove('bg-blue-500', 'hover:bg-blue-600');
         selectBtn.classList.add('bg-red-500', 'hover:bg-red-600');
         showAlert("Select Area", "Click the first corner on the map.");
-        toggleRollbackAreaTool(true); // Ensure modal is open
+        toggleRollbackAreaTool(true);
     }
 }
-async function confirmRollbackArea() {
-    const targetUserId = document.getElementById("rollbackTargetUserIdInput").value;
-    const point1 = document.getElementById("rollbackPoint1Input").value;
-    const point2 = document.getElementById("rollbackPoint2Input").value;
-    const resultBox = document.getElementById("rollbackResultBox");
-    resultBox.className = "mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md ..."; // Reset style
 
-    // --- Validation ---
+function parsePoint(str) {
+    const parts = str.split(',').map(s => s.trim());
+    if (parts.length !== 2) return null;
+    const [x, y] = parts.map(Number);
+    return Number.isInteger(x) && Number.isInteger(y) ? [x, y] : null;
+}
+
+async function confirmRollbackArea() {
+    const targetUserId = document.getElementById("rollbackTargetUserIdInput").value.trim();
+    const point1 = document.getElementById("rollbackPoint1Input").value.trim();
+    const point2 = document.getElementById("rollbackPoint2Input").value.trim();
+    const layer = getSelectedRollbackLayer();
+
+    setRollbackResult("Waiting for action...", "");
+
     if (!targetUserId) {
-        resultBox.textContent = "Error: Target User ID is required.";
-        resultBox.className = "error"; // Use your existing error class
+        setRollbackResult("Error: Target User ID is required.", "error");
         return;
     }
     if (!point1 || !point2) {
-        resultBox.textContent = "Error: Both corner coordinates are required. Please select an area on the map.";
-        resultBox.className = "error";
+        setRollbackResult("Error: Both corner coordinates are required. Please select an area on the map.", "error");
         return;
     }
-    // --- End Validation ---
+    if (!parsePoint(point1) || !parsePoint(point2)) {
+        setRollbackResult("Error: Invalid coordinate format. Expected X,Y.", "error");
+        return;
+    }
+    if (!layer.name) {
+        setRollbackResult("Error: Select a valid layer.", "error");
+        return;
+    }
 
     const confirmation = await showQuestion(
-        `ARE YOU SURE?\n\nYou are about to roll back all pixels for User ID ${targetUserId} in the area from ${point1} to ${point2}.\n\nThis will revert their pixels to the previous state. THIS CANNOT BE UNDONE.`,
+        `ARE YOU SURE?\n\nLayer ${layer.id}: ${layer.name}\n\nYou are about to roll back all pixels for User ID ${targetUserId} in the area from ${point1} to ${point2}.\n\nThis will revert their pixels to the previous state. THIS CANNOT BE UNDONE.`,
         "Yes, Rollback User",
         "Cancel"
     );
 
     if (confirmation) {
-        await executeRollbackArea(targetUserId, point1, point2);
+        await executeRollbackArea(targetUserId, point1, point2, layer.id);
     }
 }
 
-async function executeRollbackArea(targetUserId, point1, point2) {
-    const resultBox = document.getElementById("rollbackResultBox");
-    resultBox.textContent = "Processing...";
-    resultBox.className = "result-processing";
+async function executeRollbackArea(targetUserId, point1, point2, layerId) {
+    setRollbackResult("Processing...", "result-processing");
 
     const token = tokenUser;
     const moderatorId = userID;
 
     if (!token || !moderatorId) {
-        resultBox.textContent = "Error: You must be logged in as a moderator to use this tool.";
-        resultBox.className = "error";
+        setRollbackResult("Error: You must be logged in as a moderator to use this tool.", "error");
         return;
     }
 
-    // Parse coordinates
-    let x1, y1, x2, y2;
-    try {
-        [x1, y1] = point1.split(',').map(Number);
-        [x2, y2] = point2.split(',').map(Number);
-    } catch (e) {
-        resultBox.textContent = "Error: Invalid coordinate format.";
-        resultBox.className = "error";
+    const p1 = parsePoint(point1);
+    const p2 = parsePoint(point2);
+    if (!p1 || !p2) {
+        setRollbackResult("Error: Invalid coordinate format.", "error");
         return;
     }
 
-    // Get the checkbox states
-    const attributeToModElement = document.getElementById("rollbackAttributionCheckbox");
-    const attributeToMod = attributeToModElement ? attributeToModElement.checked : true;
+    const attributeEl = document.getElementById("rollbackAttributionCheckbox");
+    const refundEl = document.getElementById("rollbackReturnEnergyCheckbox");
 
-    const returnEnergyElement = document.getElementById("rollbackReturnEnergyCheckbox");
-    const returnEnergyState = returnEnergyElement ? returnEnergyElement.checked : false;
-
-    // Create the JSON payload
     const bodyPayload = {
         token: token,
-        moderatorId: parseInt(moderatorId),
-        targetUserId: parseInt(targetUserId),
-        x1: x1,
-        y1: y1,
-        x2: x2,
-        y2: y2,
-        attributeToModerator: attributeToMod,
-        returnEnergy: returnEnergyState // NEW: Send to backend
+        moderatorId: parseInt(moderatorId, 10),
+        targetUserId: parseInt(targetUserId, 10),
+        x1: p1[0], y1: p1[1],
+        x2: p2[0], y2: p2[1],
+        layer: layerId,
+        attributeToModerator: attributeEl ? attributeEl.checked : true,
+        returnEnergy: refundEl ? refundEl.checked : false
     };
 
     try {
         const response = await fetch(url + "/RollbackUserInArea", {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(bodyPayload)
         });
 
         const responseText = await response.text();
 
         if (!response.ok) {
-            resultBox.textContent = `Error ${response.status}: ${responseText}`;
-            resultBox.className = "error";
+            setRollbackResult(`Error ${response.status}: ${responseText}`, "error");
         } else {
             const data = JSON.parse(responseText);
-            resultBox.textContent = JSON.stringify(data, null, 2);
-            resultBox.className = "success";
+            setRollbackResult(JSON.stringify(data, null, 2), "success");
 
-            // Minor QOL: Dynamically update the success message if energy was refunded
-            let alertMsg = "User's pixels have been rolled back. Map will refresh.";
+            let alertMsg = `User's pixels on ${MOD_LAYERS[layerId].name} have been rolled back. Map will refresh.`;
             if (data.EnergyRefunded > 0) {
                 alertMsg += `\nGranted ${data.EnergyRefunded} energy refund to the user.`;
             }
-
             showAlert("Success", alertMsg);
-            // e.g., forceFullRedraw();
         }
     } catch (err) {
-        resultBox.textContent = "Request failed: " + err.message;
-        resultBox.className = "error";
+        setRollbackResult("Request failed: " + err.message, "error");
     }
 }
 makeDraggable(document.getElementById("rollbackAreaModal"));
@@ -1944,6 +2020,7 @@ makeDraggable(document.getElementById("appealDetailModal"));
 
 
 // Global toggle/initiate functions remain outside so your existing UI buttons can trigger them
+// Global toggle/initiate functions stay outside so existing UI buttons can trigger them
 function toggleTileHistoryTool(show) {
     const modal = document.getElementById("tileHistoryModal");
     const selectBtn = document.getElementById('initiateTileSelectBtn');
@@ -1954,6 +2031,8 @@ function toggleTileHistoryTool(show) {
     } else {
         modal.classList.add("opacity-0", "scale-95");
         setTimeout(() => modal.classList.add("hidden"), 150);
+
+        if (window.pixelHistoryToolInstance) window.pixelHistoryToolInstance.stopPlayback();
 
         if (appState.toolMode === 'historyTileSelect') {
             setToolMode('none');
@@ -1984,29 +2063,241 @@ function initiateTileSelect() {
     }
 }
 
+// ---------------------------------------------------------------------
+//  Constants & helpers
+// ---------------------------------------------------------------------
+
+const HISTORY_NO_PREV = -2;          // "no earlier change at this pixel in the loaded window" (-1 is a real value: erased)
+const HISTORY_BG_U32 = 0xFFF0F0F0;   // #f0f0f0, opaque (little-endian RGBA packed into a Uint32)
+const HISTORY_CLEAR_U32 = 0x00000000; // fully transparent, used as the empty value of the event layer
+
+// 0xRRGGBB -> Uint32 for an ImageData Uint32Array view (bytes are R,G,B,A in memory)
+function historyRgbToU32(c) {
+    return (0xFF000000 | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)) >>> 0;
+}
+
+function historyPad(n) { return String(n).padStart(2, '0'); }
+
+// unix seconds -> value for <input type="datetime-local" step="1"> in local time
+function historyToLocalInput(sec) {
+    const d = new Date(sec * 1000);
+    return `${d.getFullYear()}-${historyPad(d.getMonth() + 1)}-${historyPad(d.getDate())}` +
+        `T${historyPad(d.getHours())}:${historyPad(d.getMinutes())}:${historyPad(d.getSeconds())}`;
+}
+
+// datetime-local value -> unix seconds (null if empty or invalid)
+function historyFromLocalInput(value) {
+    if (!value) return null;
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+function historyFormatTime(sec) {
+    return new Date(sec * 1000).toLocaleString();
+}
+
+function historyFormatDuration(sec) {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return `${sec}s`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+    return `${Math.floor(sec / 86400)}d ${Math.floor((sec % 86400) / 3600)}h`;
+}
+
+// ---------------------------------------------------------------------
+//  One layer's history + its pixel buffer.
+//
+//  `applied` = how many events (oldest first) are currently painted.
+//  Moving forward paints events [applied, target); moving backward undoes
+//  events (target, applied] one by one, newest first, using each event's
+//  own previous value. Because every undo restores exactly what that one
+//  event overwrote, the buffer is correct after any sequence of jumps.
+// ---------------------------------------------------------------------
+class HistoryLayer {
+    constructor(key, label, rows, size, baseX, baseY, emptyValue) {
+        const n = rows.length;
+        this.key = key;
+        this.label = label;
+        this.n = n;
+        this.size = size;
+        this.emptyValue = emptyValue;
+
+        this.pos = new Int32Array(n);       // y * size + x in the buffer, -1 if outside the area
+        this.color = new Int32Array(n);
+        this.user = new Int32Array(n);
+        this.time = new Float64Array(n);
+        this.prevColor = new Int32Array(n);
+        this.prevUser = new Int32Array(n);
+
+        const lastAt = new Int32Array(size * size).fill(-1);
+        for (let i = 0; i < n; i++) {
+            const r = rows[i];
+            const relX = r[0] - baseX;
+            const relY = (size - 1) - (r[1] - baseY); // world Y goes up, canvas Y goes down
+            const p = (relX >= 0 && relX < size && relY >= 0 && relY < size) ? relY * size + relX : -1;
+
+            this.pos[i] = p;
+            this.color[i] = r[2];
+            this.user[i] = r[3];
+            this.time[i] = r[4];
+
+            const j = p >= 0 ? lastAt[p] : -1;
+            if (j >= 0) {
+                this.prevColor[i] = this.color[j];
+                this.prevUser[i] = this.user[j];
+            } else {
+                this.prevColor[i] = HISTORY_NO_PREV;
+                this.prevUser[i] = 0;
+            }
+            if (p >= 0) lastAt[p] = i;
+        }
+
+        this.applied = 0;
+        this.pixels = null;
+        this.canvas = null;
+        this.ctx = null;
+        this.imageData = null;
+        this.resetDirty();
+    }
+
+    get minTime() { return this.n ? this.time[0] : null; }
+    get maxTime() { return this.n ? this.time[this.n - 1] : null; }
+
+    attachBuffer() {
+        this.canvas = document.createElement('canvas');
+        this.canvas.width = this.size;
+        this.canvas.height = this.size;
+        this.ctx = this.canvas.getContext('2d');
+        this.imageData = this.ctx.createImageData(this.size, this.size);
+        this.pixels = new Uint32Array(this.imageData.data.buffer);
+    }
+
+    // first index with time > t
+    upperBound(t) {
+        let lo = 0, hi = this.n;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (this.time[mid] <= t) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    // first index with time >= t
+    lowerBound(t) {
+        let lo = 0, hi = this.n;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (this.time[mid] < t) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    resetDirty() { this.dx0 = Infinity; this.dy0 = Infinity; this.dx1 = -1; this.dy1 = -1; }
+
+    markDirty(p) {
+        const x = p % this.size;
+        const y = (p - x) / this.size;
+        if (x < this.dx0) this.dx0 = x;
+        if (x > this.dx1) this.dx1 = x;
+        if (y < this.dy0) this.dy0 = y;
+        if (y > this.dy1) this.dy1 = y;
+    }
+
+    // paint(color, userId, emptyValue) -> Uint32
+    seek(t, paint) {
+        const target = this.upperBound(t);
+        const { pos, pixels } = this;
+        const empty = this.emptyValue;
+
+        if (target > this.applied) {
+            for (let i = this.applied; i < target; i++) {
+                const p = pos[i];
+                if (p < 0) continue;
+                pixels[p] = paint(this.color[i], this.user[i], empty);
+                this.markDirty(p);
+            }
+        } else if (target < this.applied) {
+            // Undoing more events than a fresh replay would cost: just rebuild.
+            if (this.applied - target > target + (pixels.length >>> 3)) {
+                this.rebuild(t, paint);
+                return;
+            }
+            for (let i = this.applied - 1; i >= target; i--) {
+                const p = pos[i];
+                if (p < 0) continue;
+                const pc = this.prevColor[i];
+                pixels[p] = pc === HISTORY_NO_PREV ? empty : paint(pc, this.prevUser[i], empty);
+                this.markDirty(p);
+            }
+        }
+        this.applied = target;
+    }
+
+    rebuild(t, paint) {
+        this.pixels.fill(this.emptyValue);
+        this.applied = 0;
+        this.dx0 = 0; this.dy0 = 0; this.dx1 = this.size - 1; this.dy1 = this.size - 1;
+        this.seek(t, paint);
+    }
+
+    // Push changed pixels to the layer's canvas (only the dirty rectangle).
+    flush() {
+        if (this.dx1 < 0 || !this.ctx) return;
+        this.ctx.putImageData(this.imageData, 0, 0,
+            this.dx0, this.dy0, this.dx1 - this.dx0 + 1, this.dy1 - this.dy0 + 1);
+        this.resetDirty();
+    }
+
+    // Index of the event currently shown at buffer position p, or -1.
+    eventAt(p) {
+        for (let i = this.applied - 1; i >= 0; i--) {
+            if (this.pos[i] === p) return i;
+        }
+        return -1;
+    }
+
+    // Index of the latest event with time < t, or -1
+    lastBefore(t) { return this.lowerBound(t) - 1; }
+}
+
+// ---------------------------------------------------------------------
+//  The tool
+// ---------------------------------------------------------------------
 class PixelHistoryTool {
     constructor() {
-        // --- CONFIGURATION ---
-        this.GRID_SIZE = 3; // Change this to 1, 3, 5, etc. (Must be odd for a centered grid)
+        this.GRID_SIZE = 1;
         this.TILE_SIZE = 1000;
         this.TOTAL_SIZE = this.GRID_SIZE * this.TILE_SIZE;
         this.MIN_ZOOM = 1;
         this.MAX_ZOOM = 50;
-        this.BACKGROUND_COLOR = '#f0f0f0';
-        this.BACKGROUND_COLOR_INT = -1;
-        this.GRID_SIZE = 1;
+        this.PLAY_SECONDS = 20; // a full pass of the current range takes about this long
 
-        // --- STATE ---
-        this.fullHistory = [];
+        // Data
+        this.layers = { main: null, event: null };
+        this.layerOrder = ['main', 'event']; // bottom to top
         this.baseX = 0;
         this.baseY = 0;
+        this.loadedEventId = null;
+
+        // Timeline
+        this.absoluteMinTime = 0;
+        this.absoluteMaxTime = 0;
+        this.viewMin = 0;
+        this.viewMax = 0;
+        this.currentTime = 0;
+        this.pendingTime = null;
+        this.frameRequested = false;
+        this.needsDraw = false;
+        this.isPlaying = false;
+        this.lastPlayFrame = 0;
+
+        // Display
         this.isUserView = false;
         this.userColorSeed = Math.floor(Math.random() * 1000000);
         this.userColorCache = new Map();
 
-        this.absoluteMinTime = 0;
-        this.absoluteMaxTime = 0;
-        this.lastSliderTimestamp = 0;
+        // Loading
+        this.abortController = null;
 
         // View State
         this.zoom = 1;
@@ -2022,69 +2313,116 @@ class PixelHistoryTool {
         this.initialZoom = 1;
         this.touchStartX = 0;
         this.touchStartY = 0;
+
+        this.paint = (color, user, empty) => {
+            if (this.isUserView) return this.getUserU32(user);
+            if (color < 0) return empty; // -1 = erased
+            return historyRgbToU32(color);
+        };
     }
 
     init() {
-        // Cache DOM
+        const $ = (id) => document.getElementById(id);
         this.els = {
-            gridSizeInput: document.getElementById('historyGridSizeInput'),
-            loadBtn: document.getElementById('loadTileHistoryBtn'),
-            statusMsg: document.getElementById('historyStatusMessage'),
-            tileXInput: document.getElementById('historyTileXInput'),
-            tileYInput: document.getElementById('historyTileYInput'),
-            timestampInput: document.getElementById('historyTimestampInput'),
-            timelineControls: document.getElementById('historyTimelineControls'),
-            timelineSlider: document.getElementById('historyTimelineSlider'),
-            minTimeDisplay: document.getElementById('historyMinTime'),
-            maxTimeDisplay: document.getElementById('historyMaxTime'),
-            currentTimeDisplay: document.getElementById('historyCurrentTimeDisplay'),
-            stepMsInput: document.getElementById('historyStepMsInput'),
-            stepBackBtn: document.getElementById('historyStepBackBtn'),
-            stepForwardBtn: document.getElementById('historyStepForwardBtn'),
-            toggleUserViewBtn: document.getElementById('historyToggleUserViewBtn'),
-            canvas: document.getElementById('historyPixelCanvas'),
-            resetViewBtn: document.getElementById('historyResetViewBtn'),
-            setTimeToNowBtn: document.getElementById('historySetTimeToNowBtn'),
-            startTimeInput: document.getElementById('historyStartTimeInput'),
-            endTimeInput: document.getElementById('historyEndTimeInput'),
-            setRangeBtn: document.getElementById('historySetRangeBtn'),
-            resetRangeBtn: document.getElementById('historyResetRangeBtn')
+            gridSizeInput: $('historyGridSizeInput'),
+            loadBtn: $('loadTileHistoryBtn'),
+            statusMsg: $('historyStatusMessage'),
+            tileXInput: $('historyTileXInput'),
+            tileYInput: $('historyTileYInput'),
+            layerMainChk: $('historyLayerMainChk'),
+            layerEventChk: $('historyLayerEventChk'),
+            eventIdInput: $('historyEventIdInput'),
+            fromInput: $('historyFromInput'),
+            toInput: $('historyToInput'),
+            timelineControls: $('historyTimelineControls'),
+            timelineSlider: $('historyTimelineSlider'),
+            minTimeDisplay: $('historyMinTime'),
+            maxTimeDisplay: $('historyMaxTime'),
+            currentTimeDisplay: $('historyCurrentTimeDisplay'),
+            stepMsInput: $('historyStepMsInput'),
+            prevChangeBtn: $('historyPrevChangeBtn'),
+            nextChangeBtn: $('historyNextChangeBtn'),
+            stepBackBtn: $('historyStepBackBtn'),
+            stepForwardBtn: $('historyStepForwardBtn'),
+            playBtn: $('historyPlayBtn'),
+            toggleUserViewBtn: $('historyToggleUserViewBtn'),
+            canvas: $('historyPixelCanvas'),
+            resetViewBtn: $('historyResetViewBtn'),
+            startTimeInput: $('historyStartTimeInput'),
+            endTimeInput: $('historyEndTimeInput'),
+            setRangeBtn: $('historySetRangeBtn'),
+            resetRangeBtn: $('historyResetRangeBtn'),
+            rangeStartHereBtn: $('historyRangeStartHereBtn'),
+            rangeEndHereBtn: $('historyRangeEndHereBtn'),
+            rangeCount: $('historyRangeCount')
         };
 
         this.ctx = this.els.canvas.getContext('2d');
+        this.resizeCanvas();
 
-        // Setup Buffer Canvas based on Grid Size
-        this.bufferCanvas = document.createElement('canvas');
-        this.bufferCanvas.width = this.TOTAL_SIZE;
-        this.bufferCanvas.height = this.TOTAL_SIZE;
-        this.bufferCtx = this.bufferCanvas.getContext('2d');
+        // Sensible default: last 24 hours. A full-history 3x3 load on a busy area is very large.
+        this.setFetchPreset(86400);
 
-        // Main Canvas Internal Resolution
+        this.bindEvents();
+        this.drawVisibleCanvas();
+    }
+
+    resizeCanvas() {
         this.els.canvas.width = this.TOTAL_SIZE;
         this.els.canvas.height = this.TOTAL_SIZE;
 
-        this.bindEvents();
+        // Checkerboard shown under the event layer when the main layer is hidden.
+        const cell = Math.max(8, Math.round(this.TOTAL_SIZE / 100));
+        const pc = document.createElement('canvas');
+        pc.width = pc.height = cell * 2;
+        const pctx = pc.getContext('2d');
+        pctx.fillStyle = '#e5e7eb'; pctx.fillRect(0, 0, cell * 2, cell * 2);
+        pctx.fillStyle = '#f9fafb'; pctx.fillRect(0, 0, cell, cell); pctx.fillRect(cell, cell, cell, cell);
+        this.checkerPattern = this.ctx.createPattern(pc, 'repeat');
     }
 
     bindEvents() {
-        this.els.loadBtn.addEventListener('click', () => this.loadHistory());
-        this.els.setTimeToNowBtn.addEventListener('click', () => this.els.timestampInput.value = Math.floor(Date.now() / 1000));
-        this.els.timelineSlider.addEventListener('input', () => this.updateTimelineUI(this.els.timelineSlider.value));
+        const els = this.els;
 
-        this.els.stepMsInput.addEventListener('change', () => {
-            const step = parseInt(this.els.stepMsInput.value, 10);
-            if (step > 0) this.els.timelineSlider.step = step;
-        });
+        els.loadBtn.addEventListener('click', () => this.loadHistory());
 
-        this.els.stepBackBtn.addEventListener('click', () => this.stepTimeline(-1));
-        this.els.stepForwardBtn.addEventListener('click', () => this.stepTimeline(1));
-        this.els.resetViewBtn.addEventListener('click', () => this.resetView());
-        this.els.toggleUserViewBtn.addEventListener('click', () => this.toggleUserView());
-        this.els.setRangeBtn.addEventListener('click', () => this.setCustomRange());
-        this.els.resetRangeBtn.addEventListener('click', () => {
-            this.lastSliderTimestamp = 0;
-            this.setSliderRange(this.absoluteMinTime, this.absoluteMaxTime);
+        document.querySelectorAll('.history-fetch-preset').forEach(btn =>
+            btn.addEventListener('click', () => this.setFetchPreset(parseInt(btn.dataset.fetchRange, 10))));
+
+        els.layerMainChk.addEventListener('change', () => this.onLayerToggle('main'));
+        els.layerEventChk.addEventListener('change', () => this.onLayerToggle('event'));
+
+        // Timeline
+        els.timelineSlider.addEventListener('input', () => {
+            this.stopPlayback();
+            this.setTime(Number(els.timelineSlider.value));
         });
+        els.stepMsInput.addEventListener('change', () => {
+            const step = parseInt(els.stepMsInput.value, 10);
+            if (step > 0) els.timelineSlider.step = step;
+            else { els.stepMsInput.value = 1; els.timelineSlider.step = 1; }
+        });
+        els.stepBackBtn.addEventListener('click', () => this.stepTimeline(-1));
+        els.stepForwardBtn.addEventListener('click', () => this.stepTimeline(1));
+        els.prevChangeBtn.addEventListener('click', () => this.jumpToChange(-1));
+        els.nextChangeBtn.addEventListener('click', () => this.jumpToChange(1));
+        els.playBtn.addEventListener('click', () => this.isPlaying ? this.stopPlayback() : this.startPlayback());
+
+        // Range
+        els.setRangeBtn.addEventListener('click', () => this.setCustomRange());
+        [els.startTimeInput, els.endTimeInput].forEach(inp =>
+            inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.setCustomRange(); }));
+        els.resetRangeBtn.addEventListener('click', () => this.setViewRange(this.absoluteMinTime, this.absoluteMaxTime));
+        els.rangeStartHereBtn.addEventListener('click', () => this.setViewRange(this.currentTime, this.viewMax));
+        els.rangeEndHereBtn.addEventListener('click', () => this.setViewRange(this.viewMin, this.currentTime));
+        document.querySelectorAll('.history-view-preset').forEach(btn =>
+            btn.addEventListener('click', () => {
+                const w = parseInt(btn.dataset.viewWindow, 10);
+                this.setViewRange(this.currentTime - w, this.currentTime + w);
+            }));
+
+        els.resetViewBtn.addEventListener('click', () => this.resetView());
+        els.toggleUserViewBtn.addEventListener('click', () => this.toggleUserView());
 
         this.setupCanvasInteractions();
     }
@@ -2092,11 +2430,13 @@ class PixelHistoryTool {
     setupCanvasInteractions() {
         const canvas = this.els.canvas;
 
-        // --- Mouse Events (Pan & Click) ---
+        // --- Mouse: pan ---
         canvas.addEventListener('mousedown', (e) => {
             if (e.target !== canvas) return;
             e.preventDefault();
+            e.stopPropagation(); // don't start dragging the modal
             this.isPanning = true;
+            this.panMoved = false;
             this.lastPanX = e.clientX;
             this.lastPanY = e.clientY;
             canvas.style.cursor = 'grabbing';
@@ -2105,6 +2445,7 @@ class PixelHistoryTool {
         window.addEventListener('mousemove', (e) => {
             if (!this.isPanning) return;
             e.preventDefault();
+            if (Math.abs(e.clientX - this.lastPanX) + Math.abs(e.clientY - this.lastPanY) > 0) this.panMoved = true;
             this.handlePan(e.clientX, e.clientY);
         });
 
@@ -2115,39 +2456,26 @@ class PixelHistoryTool {
             }
         });
 
-        canvas.addEventListener('mouseleave', () => {
-            if (this.isPanning) {
-                this.isPanning = false;
-                canvas.style.cursor = 'grab';
-            }
-        });
-
-        // --- NEW: Scroll Wheel Zoom ---
+        // --- Wheel: zoom ---
         canvas.addEventListener('wheel', (e) => {
             e.preventDefault();
             const rect = canvas.getBoundingClientRect();
-            const cssX = e.clientX - rect.left;
-            const cssY = e.clientY - rect.top;
-
-            // Multiply against e.deltaY to support smooth-scrolling mice and trackpads
-            const zoomIntensity = 0.002;
-            const zoomFactor = Math.exp(-e.deltaY * zoomIntensity);
-
-            this.applyZoomAtCSS(cssX, cssY, rect, zoomFactor);
+            const zoomFactor = Math.exp(-e.deltaY * 0.002);
+            this.applyZoomAtCSS(e.clientX - rect.left, e.clientY - rect.top, rect, zoomFactor);
         }, { passive: false });
 
-        // --- NEW: Click/Tap to Copy User ---
+        // --- Click: copy user (ignored if the mouse was dragged) ---
         canvas.addEventListener('click', (e) => {
+            if (this.panMoved) { this.panMoved = false; return; }
             const rect = canvas.getBoundingClientRect();
-            const cssX = e.clientX - rect.left;
-            const cssY = e.clientY - rect.top;
-            this.handleCanvasClick(cssX, cssY, rect);
+            this.handleCanvasClick(e.clientX - rect.left, e.clientY - rect.top, rect);
         });
 
-        // --- Mobile Touch Events (Pan, Pinch, Tap) ---
+        // --- Touch: pan, pinch, tap ---
         canvas.addEventListener('touchstart', (e) => {
             if (e.target !== canvas) return;
             e.preventDefault();
+            e.stopPropagation();
             const touches = e.touches;
 
             if (touches.length === 1) {
@@ -2157,7 +2485,6 @@ class PixelHistoryTool {
                 this.lastPanY = touches[0].clientY;
                 this.touchStartX = touches[0].clientX;
                 this.touchStartY = touches[0].clientY;
-                canvas.style.cursor = 'grabbing';
             } else if (touches.length === 2) {
                 this.isPinching = true;
                 this.isPanning = false;
@@ -2175,22 +2502,16 @@ class PixelHistoryTool {
             const touches = e.touches;
 
             if (this.isPinching && touches.length === 2) {
+                if (this.initialPinchDistance === 0) return;
                 const currentDist = Math.hypot(
                     touches[0].clientX - touches[1].clientX,
                     touches[0].clientY - touches[1].clientY
                 );
-                if (this.initialPinchDistance === 0) return;
-
-                const zoomRatio = currentDist / this.initialPinchDistance;
-                const newZoom = this.initialZoom * zoomRatio;
-
+                const newZoom = this.initialZoom * (currentDist / this.initialPinchDistance);
                 const rect = canvas.getBoundingClientRect();
-                const midX_css = ((touches[0].clientX + touches[1].clientX) / 2) - rect.left;
-                const midY_css = ((touches[0].clientY + touches[1].clientY) / 2) - rect.top;
-
-                // Adjust zoom factor based on what applyZoomAtCSS expects (newZoom / oldZoom)
-                this.applyZoomAtCSS(midX_css, midY_css, rect, newZoom / this.zoom);
-
+                const midX = ((touches[0].clientX + touches[1].clientX) / 2) - rect.left;
+                const midY = ((touches[0].clientY + touches[1].clientY) / 2) - rect.top;
+                this.applyZoomAtCSS(midX, midY, rect, newZoom / this.zoom);
             } else if (this.isPanning && touches.length === 1) {
                 this.handlePan(touches[0].clientX, touches[0].clientY);
             }
@@ -2199,7 +2520,6 @@ class PixelHistoryTool {
         canvas.addEventListener('touchend', (e) => {
             if (e.target !== canvas) return;
 
-            // Handle Tap (If touch ended and moved very little)
             if (e.changedTouches.length === 1 && !this.isPinching) {
                 const endX = e.changedTouches[0].clientX;
                 const endY = e.changedTouches[0].clientY;
@@ -2212,7 +2532,6 @@ class PixelHistoryTool {
             this.isPinching = false;
             this.initialPinchDistance = 0;
             this.isPanning = false;
-            canvas.style.cursor = 'grab';
 
             if (e.touches.length === 1) {
                 this.isPanning = true;
@@ -2222,361 +2541,433 @@ class PixelHistoryTool {
         });
     }
 
-    // --- ZOOM & PAN HELPERS ---
+    // --- ZOOM & PAN ---
 
     applyZoomAtCSS(cssX, cssY, rect, zoomFactor) {
-        const scaleX = this.TOTAL_SIZE / rect.width;
-        const scaleY = this.TOTAL_SIZE / rect.height;
+        const mouseX = cssX * (this.TOTAL_SIZE / rect.width);
+        const mouseY = cssY * (this.TOTAL_SIZE / rect.height);
 
-        const mouseX_canvas = cssX * scaleX;
-        const mouseY_canvas = cssY * scaleY;
+        const worldX = (mouseX - this.offsetX) / this.zoom;
+        const worldY = (mouseY - this.offsetY) / this.zoom;
 
-        const worldX = (mouseX_canvas - this.offsetX) / this.zoom;
-        const worldY = (mouseY_canvas - this.offsetY) / this.zoom;
+        const newZoom = Math.max(this.MIN_ZOOM, Math.min(this.zoom * zoomFactor, this.MAX_ZOOM));
 
-        let newZoom = this.zoom * zoomFactor;
-        newZoom = Math.max(this.MIN_ZOOM, Math.min(newZoom, this.MAX_ZOOM));
-
-        this.offsetX = mouseX_canvas - (worldX * newZoom);
-        this.offsetY = mouseY_canvas - (worldY * newZoom);
+        this.offsetX = mouseX - worldX * newZoom;
+        this.offsetY = mouseY - worldY * newZoom;
         this.zoom = newZoom;
-
-        this.drawVisibleCanvas();
+        this.requestDraw();
     }
 
     handlePan(clientX, clientY) {
         const rect = this.els.canvas.getBoundingClientRect();
-        const scaleX = this.TOTAL_SIZE / rect.width;
-        const scaleY = this.TOTAL_SIZE / rect.height;
-
-        const dx = clientX - this.lastPanX;
-        const dy = clientY - this.lastPanY;
-
-        this.offsetX += dx * scaleX;
-        this.offsetY += dy * scaleY;
-
+        this.offsetX += (clientX - this.lastPanX) * (this.TOTAL_SIZE / rect.width);
+        this.offsetY += (clientY - this.lastPanY) * (this.TOTAL_SIZE / rect.height);
         this.lastPanX = clientX;
         this.lastPanY = clientY;
-        this.drawVisibleCanvas();
+        this.requestDraw();
     }
 
     resetView() {
         this.zoom = 1;
         this.offsetX = 0;
         this.offsetY = 0;
-        this.drawVisibleCanvas();
+        this.requestDraw();
     }
 
-    // --- CLICK TO SELECT USER LOGIC ---
+    // --- CLICK: who placed this pixel? ---
 
     handleCanvasClick(cssX, cssY, rect) {
-        if (this.fullHistory.length === 0) return;
+        if (!this.hasAnyData()) return;
 
-        const scaleX = this.TOTAL_SIZE / rect.width;
-        const scaleY = this.TOTAL_SIZE / rect.height;
+        const mouseX = cssX * (this.TOTAL_SIZE / rect.width);
+        const mouseY = cssY * (this.TOTAL_SIZE / rect.height);
+        const x = Math.floor((mouseX - this.offsetX) / this.zoom);
+        const y = Math.floor((mouseY - this.offsetY) / this.zoom);
+        if (x < 0 || x >= this.TOTAL_SIZE || y < 0 || y >= this.TOTAL_SIZE) return;
 
-        const mouseX_canvas = cssX * scaleX;
-        const mouseY_canvas = cssY * scaleY;
+        const p = y * this.TOTAL_SIZE + x;
+        const worldX = this.baseX + x;
+        const worldY = this.baseY + (this.TOTAL_SIZE - 1 - y);
 
-        // Convert to Buffer Coordinates (0 to TOTAL_SIZE)
-        const worldX = Math.floor((mouseX_canvas - this.offsetX) / this.zoom);
-        const worldY = Math.floor((mouseY_canvas - this.offsetY) / this.zoom);
-
-        if (worldX < 0 || worldX >= this.TOTAL_SIZE || worldY < 0 || worldY >= this.TOTAL_SIZE) return;
-
-        // Current Timestamp from Slider
-        const currentTimestamp = parseInt(this.els.timelineSlider.value, 10);
-
-        // Find the specific pixel state at this moment in time
-        const pixel = this.getPixelInfoAt(worldX, worldY, currentTimestamp);
-
-        if (pixel && pixel.UserId !== 0) {
-            navigator.clipboard.writeText(pixel.UserId.toString())
-                .then(() => showAlert("User ID Copied", `User ID ${pixel.UserId} has been copied to your clipboard.`))
-                .catch(err => {
-                    console.error("Clipboard failed", err);
-                    showAlert("User Selected", `User ID is ${pixel.UserId}.`); // Fallback
-                });
-        } else {
-            showAlert("No Data", "No user modified this pixel up to the selected point in time.");
+        // Topmost visible layer first. An erased event pixel is see-through, so fall through to the layer below.
+        let hit = null;
+        for (let k = this.layerOrder.length - 1; k >= 0; k--) {
+            const key = this.layerOrder[k];
+            const layer = this.layers[key];
+            if (!layer || !this.isLayerVisible(key)) continue;
+            const i = layer.eventAt(p);
+            if (i < 0) continue;
+            if (key === 'event' && layer.color[i] < 0 && !this.isUserView) continue;
+            hit = { layer, i };
+            break;
         }
-    }
 
-    getPixelInfoAt(relX, canvasY, currentTimestamp) {
-        // Iterate backwards from the current time index to find the last action at this coordinate
-        let endIndex = this.findFirstPixelIndexAfter(currentTimestamp);
-        if (endIndex === -1) endIndex = this.fullHistory.length;
-
-        for (let i = endIndex - 1; i >= 0; i--) {
-            const p = this.fullHistory[i];
-            const pRelX = p.GridX - this.baseX;
-            const pCanvasY = (this.TOTAL_SIZE - 1) - (p.GridY - this.baseY);
-
-            if (pRelX === relX && pCanvasY === canvasY) return p;
-        }
-        return null;
-    }
-
-    // --- CORE LOGIC & RENDERING ---
-
-    async loadHistory() {
-        this.els.loadBtn.disabled = true;
-        this.els.loadBtn.textContent = 'Loading...';
-        this.lastSliderTimestamp = 0;
-        this.showStatus('Fetching data from server...', false);
-        this.els.timelineControls.style.display = 'none';
-        this.resetView();
-
-        const moderatorId = typeof userID !== 'undefined' ? userID : null;
-        const token = typeof tokenUser !== 'undefined' ? tokenUser : null;
-        const tileX = this.els.tileXInput.value;
-        const tileY = this.els.tileYInput.value;
-        const timestamp = this.els.timestampInput.value.trim() || '0';
-
-        if (!moderatorId || !token || tileX === "" || tileY === "") {
-            this.showStatus('Error: Missing credentials or coordinates.', true);
-            this.resetLoadState();
+        if (!hit) {
+            showAlert("No Data", `No visible layer has a change at (${worldX}, ${worldY}) up to the selected time.`);
             return;
         }
 
-        this.GRID_SIZE = parseInt(this.els.gridSizeInput.value, 10) || 1;
-        this.TOTAL_SIZE = this.GRID_SIZE * this.TILE_SIZE;
+        const { layer, i } = hit;
+        const userId = layer.user[i];
+        const color = layer.color[i];
+        const colorText = color < 0 ? 'erased' : `#${color.toString(16).toUpperCase().padStart(6, '0')}`;
+        const detail = `${layer.label} layer at (${worldX}, ${worldY}): ${colorText} by user ${userId}, ${historyFormatTime(layer.time[i])}.`;
 
-        this.bufferCanvas.width = this.TOTAL_SIZE;
-        this.bufferCanvas.height = this.TOTAL_SIZE;
-        this.els.canvas.width = this.TOTAL_SIZE;
-        this.els.canvas.height = this.TOTAL_SIZE;
+        if (!userId) {
+            showAlert("No User", detail);
+            return;
+        }
+        navigator.clipboard.writeText(String(userId))
+            .then(() => showAlert("User ID Copied", `${detail} User ID copied to clipboard.`))
+            .catch(() => showAlert("User Selected", detail));
+    }
 
-        const radius = Math.floor(this.GRID_SIZE / 2);
-        this.baseX = parseInt(tileX, 10) - (radius * this.TILE_SIZE);
-        this.baseY = parseInt(tileY, 10) - (radius * this.TILE_SIZE);
+    // --- LAYERS ---
+
+    isLayerVisible(key) {
+        return key === 'main' ? this.els.layerMainChk.checked : this.els.layerEventChk.checked;
+    }
+
+    hasAnyData() {
+        return (this.layers.main && this.layers.main.n > 0) || (this.layers.event && this.layers.event.n > 0);
+    }
+
+    onLayerToggle(key) {
+        const layer = this.layers[key];
+        if (!layer) {
+            if (this.isLayerVisible(key) && this.hasLoadedOnce) {
+                this.showStatus(`The ${key} layer wasn't part of the last load. Press Load to fetch it.`, false);
+            }
+            return;
+        }
+        // Hidden layers aren't advanced while scrubbing, so catch this one up to the current time.
+        if (this.isLayerVisible(key)) {
+            layer.seek(this.currentTime, this.paint);
+            layer.flush();
+        }
+        this.updateRangeCount();
+        this.requestDraw();
+    }
+
+    // --- LOADING ---
+
+    setFetchPreset(seconds) {
+        if (!seconds) {
+            this.els.fromInput.value = '';
+        } else {
+            this.els.fromInput.value = historyToLocalInput(Math.floor(Date.now() / 1000) - seconds);
+        }
+        this.els.toInput.value = '';
+    }
+
+    async loadHistory() {
+        const els = this.els;
+        const moderatorId = typeof userID !== 'undefined' ? userID : null;
+        const token = typeof tokenUser !== 'undefined' ? tokenUser : null;
+        const tileX = els.tileXInput.value;
+        const tileY = els.tileYInput.value;
+
+        if (!moderatorId || !token || tileX === "" || tileY === "") {
+            this.showStatus('Error: Missing credentials or coordinates.', true);
+            return;
+        }
+
+        const wantMain = els.layerMainChk.checked;
+        const wantEvent = els.layerEventChk.checked;
+        if (!wantMain && !wantEvent) {
+            this.showStatus('Error: Check at least one layer to load.', true);
+            return;
+        }
+
+        const from = historyFromLocalInput(els.fromInput.value) ?? 0;
+        const to = historyFromLocalInput(els.toInput.value);
+        if (to !== null && to <= from) {
+            this.showStatus('Error: "To" must be after "From".', true);
+            return;
+        }
+
+        // Cancel an in-flight load so a slow old response can't overwrite a newer one.
+        if (this.abortController) this.abortController.abort();
+        const controller = this.abortController = new AbortController();
+
+        this.stopPlayback();
+        els.loadBtn.disabled = true;
+        els.loadBtn.textContent = 'Loading...';
+        this.showStatus('Fetching data from server...', false);
+        els.timelineControls.style.display = 'none';
+
+        const gridSize = parseInt(els.gridSizeInput.value, 10) || 1;
+        const layersParam = wantMain && wantEvent ? 'both' : (wantMain ? 'main' : 'event');
 
         const formData = new FormData();
         formData.append('moderatorId', moderatorId);
         formData.append('token', token);
         formData.append('tileX', tileX);
         formData.append('tileY', tileY);
-        formData.append('timestamp', timestamp);
-        formData.append('gridSize', this.GRID_SIZE);
+        formData.append('timestamp', from);
+        if (to !== null) formData.append('endTimestamp', to);
+        formData.append('gridSize', gridSize);
+        formData.append('layers', layersParam);
+        if (wantEvent && els.eventIdInput.value.trim() !== '') formData.append('eventId', els.eventIdInput.value.trim());
 
         try {
-            const response = await fetch(`${url}/GetPixelHistoryForTiles`, { method: 'POST', body: formData });
+            const response = await fetch(`${url}/GetPixelHistoryForTiles`, {
+                method: 'POST', body: formData, signal: controller.signal
+            });
             if (!response.ok) throw new Error(`Server Error: ${await response.text()}`);
 
-            const data = await response.json();
-            if (!Array.isArray(data)) throw new Error('Response was not a JSON array.');
+            let data;
+            try { data = await response.json(); }
+            catch { throw new Error('The response was cut off or malformed (the query may have timed out). Try a shorter time window.'); }
+            if (controller !== this.abortController) return;
 
-            if (data.length === 0) {
-                this.fullHistory = [];
-                this.showStatus('Success: No history found for this area.', false);
-                this.ctx.clearRect(0, 0, this.els.canvas.width, this.els.canvas.height);
-                this.bufferCtx.clearRect(0, 0, this.bufferCanvas.width, this.bufferCanvas.height);
-                this.resetLoadState();
+            // Geometry
+            this.GRID_SIZE = gridSize;
+            this.TOTAL_SIZE = gridSize * this.TILE_SIZE;
+            const radius = Math.floor(gridSize / 2);
+            this.baseX = parseInt(tileX, 10) - radius * this.TILE_SIZE;
+            this.baseY = parseInt(tileY, 10) - radius * this.TILE_SIZE;
+            this.resizeCanvas();
+            this.resetView();
+
+            // Layers
+            this.layers.main = Array.isArray(data.main)
+                ? new HistoryLayer('main', 'Main', data.main, this.TOTAL_SIZE, this.baseX, this.baseY, HISTORY_BG_U32)
+                : null;
+            this.layers.event = Array.isArray(data.event)
+                ? new HistoryLayer('event', 'Event', data.event, this.TOTAL_SIZE, this.baseX, this.baseY, HISTORY_CLEAR_U32)
+                : null;
+            for (const key of this.layerOrder) if (this.layers[key]) this.layers[key].attachBuffer();
+
+            this.loadedEventId = data.eventId ?? null;
+            if (this.loadedEventId) els.eventIdInput.value = this.loadedEventId;
+            this.hasLoadedOnce = true;
+
+            const mainCount = this.layers.main ? this.layers.main.n : 0;
+            const eventCount = this.layers.event ? this.layers.event.n : 0;
+
+            if (!this.hasAnyData()) {
+                for (const key of this.layerOrder) {
+                    const layer = this.layers[key];
+                    if (layer) { layer.rebuild(0, this.paint); layer.flush(); }
+                }
+                this.requestDraw();
+                this.showStatus('Success: No history found for this area and time window.', false);
                 return;
             }
 
-            // Pre-process for reverting (prevColor)
-            const processed = [];
-            const colorState = new Map();
-            const userState = new Map();
-
-            for (const pixel of data) {
-                const coord = `${pixel.GridX},${pixel.GridY}`;
-                processed.push({
-                    ...pixel,
-                    prevColor: colorState.has(coord) ? colorState.get(coord) : this.BACKGROUND_COLOR_INT,
-                    prevUserId: userState.has(coord) ? userState.get(coord) : 0
-                });
-                colorState.set(coord, pixel.Color);
-                userState.set(coord, pixel.UserId);
+            const mins = [], maxs = [];
+            for (const key of this.layerOrder) {
+                const layer = this.layers[key];
+                if (layer && layer.n) { mins.push(layer.minTime); maxs.push(layer.maxTime); }
             }
+            this.absoluteMinTime = Math.min(...mins);
+            this.absoluteMaxTime = Math.max(...maxs);
 
-            this.fullHistory = processed;
+            // Start at the latest state; scrub back from there.
+            this.currentTime = this.absoluteMaxTime;
+            this.rebuildAllLayers();
+            els.timelineSlider.step = Math.max(1, parseInt(els.stepMsInput.value, 10) || 1);
+            this.setViewRange(this.absoluteMinTime, this.absoluteMaxTime, { silent: true });
+            els.timelineControls.style.display = 'block';
 
-            this.fullHistory = processed;
-            this.absoluteMinTime = this.fullHistory[0].Timestamp;
-            this.absoluteMaxTime = this.fullHistory[this.fullHistory.length - 1].Timestamp;
-
-            this.setSliderRange(this.absoluteMinTime, this.absoluteMaxTime);
-            this.lastSliderTimestamp = this.absoluteMinTime;
-
-            this.els.timelineSlider.step = 1;
-            this.els.stepMsInput.value = 1;
-            this.els.timelineControls.style.display = 'block';
-            this.showStatus(`Success: Loaded ${this.fullHistory.length} events over a ${this.GRID_SIZE}x${this.GRID_SIZE} area.`, false);
-
+            const parts = [];
+            if (this.layers.main) parts.push(`${mainCount.toLocaleString()} main`);
+            if (this.layers.event) parts.push(`${eventCount.toLocaleString()} event (event #${this.loadedEventId})`);
+            this.showStatus(`Loaded ${parts.join(' + ')} changes over a ${gridSize}x${gridSize} area. Showing the latest state.`, false);
         } catch (error) {
+            if (error.name === 'AbortError') return;
             console.error(error);
             this.showStatus(`Error: ${error.message}`, true);
-            this.fullHistory = [];
         } finally {
-            this.resetLoadState();
+            if (controller === this.abortController) {
+                this.abortController = null;
+                els.loadBtn.disabled = false;
+                els.loadBtn.textContent = 'Load Tile History';
+            }
+        }
+    }
+
+    // --- TIMELINE ---
+
+    rebuildAllLayers() {
+        for (const key of this.layerOrder) {
+            const layer = this.layers[key];
+            if (!layer) continue;
+            layer.rebuild(this.currentTime, this.paint);
+            layer.flush();
+        }
+        this.requestDraw();
+    }
+
+    // All time changes go through here. Work is coalesced into one frame,
+    // so dragging the slider fast never queues up stale intermediate seeks.
+    setTime(t) {
+        if (!this.hasAnyData()) return;
+        t = Math.max(this.viewMin, Math.min(this.viewMax, Math.round(t)));
+        this.pendingTime = t;
+        this.requestFrame();
+    }
+
+    requestDraw() {
+        this.needsDraw = true;
+        this.requestFrame();
+    }
+
+    requestFrame() {
+        if (this.frameRequested) return;
+        this.frameRequested = true;
+        requestAnimationFrame(() => this.onFrame());
+    }
+
+    onFrame() {
+        this.frameRequested = false;
+        if (this.pendingTime !== null) {
+            const t = this.pendingTime;
+            this.pendingTime = null;
+            this.applyTime(t);
+            this.needsDraw = true;
+        }
+        if (this.needsDraw) {
+            this.needsDraw = false;
+            this.drawVisibleCanvas();
         }
     }
 
-    resetLoadState() {
-        this.els.loadBtn.disabled = false;
-        this.els.loadBtn.textContent = 'Load Tile History';
-    }
-
-    updateBufferCanvasAtTime(targetTimestamp, lastTimestamp) {
-        if (!this.bufferCtx) return;
-        this.bufferCtx.imageSmoothingEnabled = false;
-
-        // Full Rebuild (Now ONLY happens on initial load or toggling views)
-        if (lastTimestamp === 0) {
-            this.bufferCtx.fillStyle = this.BACKGROUND_COLOR;
-            this.bufferCtx.fillRect(0, 0, this.TOTAL_SIZE, this.TOTAL_SIZE);
-
-            const tileState = new Map();
-            for (const pixel of this.fullHistory) {
-                if (pixel.Timestamp <= targetTimestamp) {
-                    const relX = pixel.GridX - this.baseX;
-                    const canvasY = (this.TOTAL_SIZE - 1) - (pixel.GridY - this.baseY);
-                    if (relX >= 0 && relX < this.TOTAL_SIZE && canvasY >= 0 && canvasY < this.TOTAL_SIZE) {
-                        tileState.set(`${relX},${canvasY}`, pixel);
-                    }
-                } else break;
-            }
-
-            for (const [key, pixel] of tileState.entries()) {
-                const [relX, canvasY] = key.split(',').map(Number);
-                this.bufferCtx.fillStyle = this.getFillStyle(pixel);
-                this.bufferCtx.fillRect(relX, canvasY, 1, 1);
-            }
-
-            // Incremental Forward (Pure Delta)
-        } else if (targetTimestamp > lastTimestamp) {
-            const startIndex = this.findFirstPixelIndexAfter(lastTimestamp);
-            if (startIndex !== -1) {
-                const newStates = new Map();
-                for (let i = startIndex; i < this.fullHistory.length; i++) {
-                    const pixel = this.fullHistory[i];
-                    if (pixel.Timestamp > targetTimestamp) break;
-
-                    const relX = pixel.GridX - this.baseX;
-                    const canvasY = (this.TOTAL_SIZE - 1) - (pixel.GridY - this.baseY);
-                    if (relX >= 0 && relX < this.TOTAL_SIZE && canvasY >= 0 && canvasY < this.TOTAL_SIZE) {
-                        newStates.set(`${relX},${canvasY}`, pixel);
-                    }
-                }
-                for (const [key, pixel] of newStates.entries()) {
-                    const [relX, canvasY] = key.split(',').map(Number);
-                    this.bufferCtx.fillStyle = this.getFillStyle(pixel);
-                    this.bufferCtx.fillRect(relX, canvasY, 1, 1);
-                }
-            }
-
-            // Incremental Backward (Pure Delta for BOTH views now)
-        } else if (targetTimestamp < lastTimestamp) {
-            const startIndex = this.findFirstPixelIndexAfter(targetTimestamp);
-            if (startIndex === -1) {
-                this.drawVisibleCanvas();
-                return;
-            }
-
-            let endIndex = this.findFirstPixelIndexAfter(lastTimestamp);
-            if (endIndex === -1) endIndex = this.fullHistory.length;
-
-            const pixelsToRevert = new Map();
-            for (let i = endIndex - 1; i >= startIndex; i--) {
-                const pixel = this.fullHistory[i];
-                const relX = pixel.GridX - this.baseX;
-                const canvasY = (this.TOTAL_SIZE - 1) - (pixel.GridY - this.baseY);
-                const key = `${relX},${canvasY}`;
-
-                if (!pixelsToRevert.has(key) && relX >= 0 && relX < this.TOTAL_SIZE && canvasY >= 0 && canvasY < this.TOTAL_SIZE) {
-
-                    let fillStyle;
-                    if (this.isUserView) {
-                        if (pixel.prevUserId === 0) {
-                            fillStyle = this.BACKGROUND_COLOR;
-                        } else {
-                            const c = this.getColorForUser(pixel.prevUserId);
-                            fillStyle = `#${c.r.toString(16).padStart(2, '0')}${c.g.toString(16).padStart(2, '0')}${c.b.toString(16).padStart(2, '0')}`;
-                        }
-                    } else {
-                        fillStyle = this.intToHex(pixel.prevColor) || this.BACKGROUND_COLOR;
-                    }
-
-                    pixelsToRevert.set(key, fillStyle);
-                    this.bufferCtx.fillStyle = fillStyle;
-                    this.bufferCtx.fillRect(relX, canvasY, 1, 1);
-                }
-            }
+    applyTime(t) {
+        this.currentTime = t;
+        for (const key of this.layerOrder) {
+            const layer = this.layers[key];
+            if (!layer || !this.isLayerVisible(key)) continue;
+            layer.seek(t, this.paint);
+            layer.flush();
         }
-
-        this.drawVisibleCanvas();
+        // Only move the thumb if it isn't already there (avoids fighting the user's drag).
+        if (Number(this.els.timelineSlider.value) !== t) this.els.timelineSlider.value = t;
+        this.updateCurrentTimeDisplay();
     }
 
-    drawVisibleCanvas() {
-        if (!this.ctx) return;
-        this.ctx.imageSmoothingEnabled = false;
-        this.ctx.clearRect(0, 0, this.els.canvas.width, this.els.canvas.height);
-        this.ctx.save();
-        this.ctx.translate(this.offsetX, this.offsetY);
-        this.ctx.scale(this.zoom, this.zoom);
-        this.ctx.drawImage(this.bufferCanvas, 0, 0);
-        this.ctx.restore();
-    }
-
-    // --- UTILS & HELPERS ---
-
-    getFillStyle(pixel) {
-        if (this.isUserView) {
-            const c = this.getColorForUser(pixel.UserId);
-            return `#${c.r.toString(16).padStart(2, '0')}${c.g.toString(16).padStart(2, '0')}${c.b.toString(16).padStart(2, '0')}`;
-        }
-        return this.intToHex(pixel.Color) || this.BACKGROUND_COLOR;
-    }
-
-    findFirstPixelIndexAfter(time) {
-        let low = 0, high = this.fullHistory.length - 1, res = -1;
-        while (low <= high) {
-            const mid = Math.floor((low + high) / 2);
-            if (this.fullHistory[mid].Timestamp > time) {
-                res = mid;
-                high = mid - 1;
-            } else {
-                low = mid + 1;
-            }
-        }
-        return res;
-    }
-
-    updateTimelineUI(timestamp) {
-        const ts = parseInt(timestamp, 10);
-        this.els.timelineSlider.value = ts;
-        this.els.currentTimeDisplay.textContent = `Current: ${new Date(ts * 1000).toLocaleString()}`;
-        this.updateBufferCanvasAtTime(ts, this.lastSliderTimestamp);
-        this.lastSliderTimestamp = ts;
-    }
-
-    setSliderRange(minTime, maxTime) {
-        const effectiveMax = minTime === maxTime ? maxTime + 1 : maxTime;
-        this.els.timelineSlider.min = minTime;
-        this.els.timelineSlider.max = effectiveMax;
-        this.els.timelineSlider.value = minTime;
-
-        this.els.minTimeDisplay.textContent = `Min: ${new Date(minTime * 1000).toLocaleString()}`;
-        this.els.maxTimeDisplay.textContent = `Max: ${new Date(maxTime * 1000).toLocaleString()}`;
-
-        this.els.startTimeInput.value = new Date(minTime * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-        this.els.endTimeInput.value = new Date(maxTime * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-
-        this.updateTimelineUI(minTime);
+    updateCurrentTimeDisplay() {
+        const t = this.currentTime;
+        const fromStart = historyFormatDuration(t - this.absoluteMinTime);
+        this.els.currentTimeDisplay.textContent = `${historyFormatTime(t)}  ·  +${fromStart}  ·  ${t}`;
     }
 
     stepTimeline(direction) {
-        const cur = parseInt(this.els.timelineSlider.value, 10);
-        const min = parseInt(this.els.timelineSlider.min, 10);
-        const max = parseInt(this.els.timelineSlider.max, 10);
-        const duration = max - min;
-
-        let stepVal = duration <= 0 ? (parseInt(this.els.timelineSlider.step, 10) || 1) : Math.round(duration * 0.10) || 1;
-        let newVal = Math.max(min, Math.min(max, cur + (stepVal * direction)));
-        this.updateTimelineUI(newVal);
+        this.stopPlayback();
+        const span = this.viewMax - this.viewMin;
+        const step = span > 0 ? Math.max(1, Math.round(span * 0.10)) : 1;
+        this.setTime(this.currentTime + step * direction);
     }
+
+    // Jump to the next/previous moment something changed in a visible layer (within the view range).
+    jumpToChange(direction) {
+        this.stopPlayback();
+        let best = null;
+        for (const key of this.layerOrder) {
+            const layer = this.layers[key];
+            if (!layer || !layer.n || !this.isLayerVisible(key)) continue;
+            if (direction > 0) {
+                const i = layer.upperBound(this.currentTime);
+                if (i < layer.n) best = best === null ? layer.time[i] : Math.min(best, layer.time[i]);
+            } else {
+                const i = layer.lastBefore(this.currentTime);
+                if (i >= 0) best = best === null ? layer.time[i] : Math.max(best, layer.time[i]);
+            }
+        }
+        if (best === null || best < this.viewMin || best > this.viewMax) {
+            this.showStatus(direction > 0 ? 'No later change in the current range.' : 'No earlier change in the current range.', false);
+            return;
+        }
+        this.setTime(best);
+    }
+
+    startPlayback() {
+        if (!this.hasAnyData()) return;
+        if (this.currentTime >= this.viewMax) this.setTime(this.viewMin);
+        this.isPlaying = true;
+        this.els.playBtn.textContent = '⏸ Pause';
+        this.lastPlayFrame = performance.now();
+        // Carry fractional seconds between frames so short ranges still advance smoothly.
+        this.playClock = this.pendingTime ?? this.currentTime;
+
+        const tick = (now) => {
+            if (!this.isPlaying) return;
+            const dt = (now - this.lastPlayFrame) / 1000;
+            this.lastPlayFrame = now;
+            const rate = Math.max(1, (this.viewMax - this.viewMin) / this.PLAY_SECONDS);
+            this.playClock = Math.min(this.viewMax, this.playClock + rate * dt);
+            this.setTime(this.playClock);
+            if (this.playClock >= this.viewMax) { this.stopPlayback(); return; }
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+    }
+
+    stopPlayback() {
+        if (!this.isPlaying) return;
+        this.isPlaying = false;
+        if (this.els) this.els.playBtn.textContent = '▶ Play';
+    }
+
+    // --- RANGE ---
+
+    // Narrow the slider to [min, max]. Values are clamped to the loaded data instead of rejected,
+    // and the current time is kept (clamped into the new range) instead of jumping to the start.
+    setViewRange(min, max, { silent = false } = {}) {
+        if (!this.hasAnyData()) return;
+        const absMin = this.absoluteMinTime, absMax = this.absoluteMaxTime;
+        let lo = Math.max(absMin, Math.min(Math.round(min), absMax));
+        let hi = Math.max(absMin, Math.min(Math.round(max), absMax));
+        const clamped = lo !== Math.round(min) || hi !== Math.round(max);
+
+        if (hi <= lo) {
+            if (absMax === absMin) { lo = absMin; hi = absMin + 1; } // single-instant history
+            else { this.showStatus('Range start must be before range end.', true); return; }
+        }
+
+        this.viewMin = lo;
+        this.viewMax = hi;
+
+        const slider = this.els.timelineSlider;
+        slider.min = lo;
+        slider.max = hi;
+
+        this.els.minTimeDisplay.textContent = `Min: ${historyFormatTime(lo)}`;
+        this.els.maxTimeDisplay.textContent = `Max: ${historyFormatTime(hi)}`;
+        this.els.startTimeInput.value = historyToLocalInput(lo);
+        this.els.endTimeInput.value = historyToLocalInput(hi);
+        this.els.startTimeInput.min = this.els.endTimeInput.min = historyToLocalInput(absMin);
+        this.els.startTimeInput.max = this.els.endTimeInput.max = historyToLocalInput(absMax);
+
+        this.updateRangeCount();
+        this.setTime(this.currentTime);
+
+        if (!silent && clamped) this.showStatus('Range was clamped to the loaded history.', false);
+    }
+
+    setCustomRange() {
+        const lo = historyFromLocalInput(this.els.startTimeInput.value);
+        const hi = historyFromLocalInput(this.els.endTimeInput.value);
+        if (lo === null || hi === null) {
+            this.showStatus('Enter both a range start and a range end.', true);
+            return;
+        }
+        this.setViewRange(lo, hi);
+    }
+
+    updateRangeCount() {
+        let count = 0;
+        for (const key of this.layerOrder) {
+            const layer = this.layers[key];
+            if (!layer || !this.isLayerVisible(key)) continue;
+            count += layer.upperBound(this.viewMax) - layer.lowerBound(this.viewMin);
+        }
+        this.els.rangeCount.textContent =
+            `${count.toLocaleString()} changes · ${historyFormatDuration(this.viewMax - this.viewMin)}`;
+    }
+
+    // --- VIEW MODE ---
 
     toggleUserView() {
         this.isUserView = !this.isUserView;
@@ -2594,21 +2985,37 @@ class PixelHistoryTool {
             btn.textContent = 'View by User';
         }
 
-        this.lastSliderTimestamp = 0;
-        this.updateTimelineUI(this.els.timelineSlider.value);
+        if (this.pendingTime !== null) { this.currentTime = this.pendingTime; this.pendingTime = null; }
+        this.rebuildAllLayers();
     }
 
-    setCustomRange() {
-        const newMin = Math.floor(new Date(this.els.startTimeInput.value).getTime() / 1000);
-        const newMax = Math.floor(new Date(this.els.endTimeInput.value).getTime() / 1000);
+    // --- RENDER ---
 
-        if (newMin >= newMax) return alert('Start time must be before end time.');
-        if (newMin < this.absoluteMinTime) return alert('Start time cannot be before the earliest event.');
-        if (newMax > this.absoluteMaxTime) return alert('End time cannot be after the latest event.');
+    drawVisibleCanvas() {
+        if (!this.ctx) return;
+        const ctx = this.ctx;
+        const size = this.TOTAL_SIZE;
+        ctx.imageSmoothingEnabled = false;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, this.els.canvas.width, this.els.canvas.height);
 
-        this.lastSliderTimestamp = 0;
-        this.setSliderRange(newMin, newMax);
+        const mainShown = this.layers.main && this.isLayerVisible('main');
+
+        // Without the main layer underneath, show a checkerboard so transparency is obvious.
+        if (!mainShown) {
+            ctx.fillStyle = this.checkerPattern || '#f0f0f0';
+            ctx.fillRect(this.offsetX, this.offsetY, size * this.zoom, size * this.zoom);
+        }
+
+        ctx.setTransform(this.zoom, 0, 0, this.zoom, this.offsetX, this.offsetY);
+        for (const key of this.layerOrder) {
+            const layer = this.layers[key];
+            if (layer && layer.canvas && this.isLayerVisible(key)) ctx.drawImage(layer.canvas, 0, 0);
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
+
+    // --- UTILS ---
 
     showStatus(msg, isError) {
         this.els.statusMsg.textContent = msg;
@@ -2616,17 +3023,18 @@ class PixelHistoryTool {
         this.els.statusMsg.className = `font-semibold p-3 rounded-md ${isError ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`;
     }
 
-    intToHex(num) {
-        if (num == -1 || num == null || num === "-1" || isNaN(num = parseInt(num, 10))) return null;
-        if (num === 0) return "#000000";
-        return `#${num.toString(16).toUpperCase().padStart(6, '0')}`;
+    getUserU32(userId) {
+        let v = this.userColorCache.get(userId);
+        if (v !== undefined) return v;
+        const c = this.getColorForUser(userId);
+        v = (0xFF000000 | (c.b << 16) | (c.g << 8) | c.r) >>> 0;
+        this.userColorCache.set(userId, v);
+        return v;
     }
 
     getColorForUser(userId) {
         if (userId === 0) return { r: 0, g: 0, b: 0 };
         if (!userId) return { r: 128, g: 128, b: 128 };
-
-        if (this.userColorCache.has(userId)) return this.userColorCache.get(userId);
 
         let hash = 0, str = String(userId + this.userColorSeed);
         for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash) + str.charCodeAt(i);
@@ -2634,11 +3042,9 @@ class PixelHistoryTool {
         let t = Math.abs(hash) + 0x6D2B79F5;
         t = Math.imul(t ^ t >>> 15, t | 1);
         t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-        let rand = ((t ^ t >>> 14) >>> 0) / 4294967296;
+        const rand = ((t ^ t >>> 14) >>> 0) / 4294967296;
 
-        const color = { r: Math.floor(rand * 256), g: Math.floor((rand * 1.5 % 1) * 256), b: Math.floor((rand * 2 % 1) * 256) };
-        this.userColorCache.set(userId, color);
-        return color;
+        return { r: Math.floor(rand * 256), g: Math.floor((rand * 1.5 % 1) * 256), b: Math.floor((rand * 2 % 1) * 256) };
     }
 }
 
@@ -2647,7 +3053,6 @@ document.addEventListener('DOMContentLoaded', () => {
     window.pixelHistoryToolInstance = new PixelHistoryTool();
     window.pixelHistoryToolInstance.init();
 
-    // Assuming makeDraggable is a global func you have
     if (typeof makeDraggable === 'function') {
         makeDraggable(document.getElementById("tileHistoryModal"));
     }

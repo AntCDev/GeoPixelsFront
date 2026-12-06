@@ -498,6 +498,9 @@ function drawCachedTilesOnMap() {
     for (const st of events) ensureLayerOnMap(st.layer, st.texState);
     restackPixelLayers(events);
 
+    for (const st of events) st.layer.passive = true;
+    pixelTileLayer.overlays = events.map(st => st.layer); // bottom -> top
+
     const bounds = getBufferedMapBounds();
 
     if (isBaseLayerVisible()) {

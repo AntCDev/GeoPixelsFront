@@ -51,7 +51,14 @@ const NON_BINDABLE_KEYS = new Set([
     'Tab', ' ', 'Process', 'Dead', 'Unidentified', '',
 ]);
 
-let spaceHeld = false; // Space is down in "Space to paint" mode
+let spaceHeld = false;     // Space is down in "Space to paint" mode
+let dragKeyHeld = false;   // physical drag modifier (Shift or Space) is down
+let shiftLocked = false;   // padlock button; only the button changes this
+
+// shiftDown is what the drawing code reads: held key OR padlock
+function updateShiftDown() {
+    shiftDown = dragKeyHeld || shiftLocked;
+}
 
 // ---------------------------------------------------------------------
 //  Helpers
@@ -143,13 +150,14 @@ function spacePaintUp() {
 // Called when the window loses focus. keyup never arrives then, which would
 // leave panning, the modifier or painting stuck on.
 function resetKeyboardState() {
-    shiftDown = false;
+    dragKeyHeld = false;
+    updateShiftDown(); // padlock survives blur / tab switch / prefs reload
     if (typeof panKeyState === 'object' && panKeyState) {
         for (const dir in panKeyState) panKeyState[dir] = false;
     }
     if (spaceHeld) {
         spaceHeld = false;
-        window.mapInput?.keyPaintCancel(); // no click, just stop
+        window.mapInput?.keyPaintCancel();
     }
 }
 
@@ -189,7 +197,8 @@ function handleKeyDown(event) {
     // Drag modifier (Shift or Space)
     const dragKey = getDragModifierKey();
     if (dragKey && key === dragKey) {
-        shiftDown = true;
+        dragKeyHeld = true;
+        updateShiftDown();
         event.preventDefault();
         return;
     }
@@ -223,7 +232,10 @@ function handleKeyUp(event) {
     }
 
     if (key === 'Shift' || key === ' ') {
-        if (key === getDragModifierKey()) shiftDown = false;
+        if (key === getDragModifierKey()) {
+            dragKeyHeld = false;
+            updateShiftDown();
+        }
     }
 
     const panDirection = panKeyMap[keyLower];

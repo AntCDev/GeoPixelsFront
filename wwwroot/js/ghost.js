@@ -774,45 +774,8 @@ function calculateGhostProgress() {
         const startMapX = Math.floor(ghostImageTopLeft.gridX);
         const startMapY = Math.floor(ghostImageTopLeft.gridY);
 
-        // 1. Create Reality Canvas
-        const realityCanvas = document.createElement('canvas');
-        realityCanvas.width = width;
-        realityCanvas.height = height;
-        const realityCtx = realityCanvas.getContext('2d', { willReadFrequently: true });
+        const realityData = buildRealityImageData(startMapX, startMapY, width, height);
 
-        // 2. CAMERA MATRIX (The Fix)
-        // scaleY = -1 (Flips Y for Up-Positive map)
-        // translateY = startMapY + 1 (Shifts map down 1 pixel to align Top-Left anchor correctly)
-        realityCtx.setTransform(1, 0, 0, -1, -startMapX, startMapY + 1);
-
-        // 3. Determine Bounds
-        const TILE_SIZE = (typeof SYNC_TILE_SIZE !== 'undefined') ? SYNC_TILE_SIZE : 1000;
-
-        const minTileX = Math.floor(startMapX / TILE_SIZE) * TILE_SIZE;
-        const maxTileX = Math.floor((startMapX + width) / TILE_SIZE) * TILE_SIZE;
-        // Scan range: from slightly below bottom to slightly above top
-        const minTileY = Math.floor((startMapY - height - TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-        const maxTileY = Math.floor((startMapY + TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-
-        // 4. Draw Tiles
-        for (let tx = minTileX; tx <= maxTileX; tx += TILE_SIZE) {
-            for (let ty = minTileY; ty <= maxTileY; ty += TILE_SIZE) {
-                const tileKey = `${tx},${ty}`;
-                const tileData = tileImageCache.get(tileKey);
-
-                if (tileData && tileData.colorBitmap) {
-                    try {
-                        realityCtx.drawImage(tileData.colorBitmap, tx, ty);
-                    } catch (e) { }
-                }
-            }
-        }
-
-        // Reset transform
-        realityCtx.setTransform(1, 0, 0, 1, 0, 0);
-
-        // 5. Compare Data
-        const realityData = realityCtx.getImageData(0, 0, width, height).data;
         const ghostData = ghostImageOriginalData.data;
 
         // --- NOISE FILTER SETTINGS ---
@@ -896,41 +859,9 @@ function updateProgressUI(matched, total) {
     }
 }
 function getMapPixelHex(gridX, gridY) {
-    // Ensure SYNC_TILE_SIZE is accessible here
-    const tileX = Math.floor(gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-    const tileY = Math.floor(gridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-    const tileKey = `${tileX},${tileY}`;
-
-    const cachedEntry = tileImageCache.get(tileKey);
-
-    if (cachedEntry && cachedEntry.colorBitmap) {
-        try {
-            const localX = gridX - tileX;
-            const localY = gridY - tileY;
-
-            // Note: Drawing 1x1 pixel is relatively expensive in a huge loop.
-            // For a 2048x2048 image, this runs 4 million times. 
-            // If performance is slow, we might need a more complex caching strategy.
-            pixelReaderCtx.clearRect(0, 0, 1, 1);
-            pixelReaderCtx.drawImage(
-                cachedEntry.colorBitmap,
-                localX, localY, 1, 1,
-                0, 0, 1, 1
-            );
-
-            const pixelData = pixelReaderCtx.getImageData(0, 0, 1, 1).data;
-            const a = pixelData[3];
-
-            if (a > 0) {
-                return rgbToHex(pixelData[0], pixelData[1], pixelData[2]);
-            }
-        } catch (e) {
-            // Silent fail for individual pixels to prevent log spam
-        }
-    }
-    return null; // No pixel found or error
+    const hit = findTopColorAt(gridX, gridY);
+    return hit ? hit.hexColor : null;
 }
-
 
 
 let placedPixelErrors = [];
@@ -955,37 +886,7 @@ function findPlacedErrors() {
         const startMapX = Math.floor(ghostImageTopLeft.gridX);
         const startMapY = Math.floor(ghostImageTopLeft.gridY);
 
-        // 2. Create Reality Canvas
-        const realityCanvas = document.createElement('canvas');
-        realityCanvas.width = width;
-        realityCanvas.height = height;
-        const realityCtx = realityCanvas.getContext('2d', { willReadFrequently: true });
-
-        // Transform: Flip Y and Translate
-        realityCtx.setTransform(1, 0, 0, -1, -startMapX, startMapY + 1);
-
-        // 3. Draw Map Tiles
-        const TILE_SIZE = (typeof SYNC_TILE_SIZE !== 'undefined') ? SYNC_TILE_SIZE : 1000;
-        const minTileX = Math.floor(startMapX / TILE_SIZE) * TILE_SIZE;
-        const maxTileX = Math.floor((startMapX + width) / TILE_SIZE) * TILE_SIZE;
-        const minTileY = Math.floor((startMapY - height - TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-        const maxTileY = Math.floor((startMapY + TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-
-        for (let tx = minTileX; tx <= maxTileX; tx += TILE_SIZE) {
-            for (let ty = minTileY; ty <= maxTileY; ty += TILE_SIZE) {
-                const tileKey = `${tx},${ty}`;
-                const tileData = tileImageCache.get(tileKey);
-                if (tileData && tileData.colorBitmap) {
-                    try { realityCtx.drawImage(tileData.colorBitmap, tx, ty); } catch (e) { }
-                }
-            }
-        }
-
-        // Reset transform
-        realityCtx.setTransform(1, 0, 0, 1, 0, 0);
-
-        // 4. Compare Data
-        const realityData = realityCtx.getImageData(0, 0, width, height).data;
+        const realityData = buildRealityImageData(startMapX, startMapY, width, height);
         const ghostData = ghostImageOriginalData.data;
 
         for (let i = 0; i < ghostData.length; i += 4) {
@@ -1115,37 +1016,7 @@ function findMissingErrors() {
         const startMapX = Math.floor(ghostImageTopLeft.gridX);
         const startMapY = Math.floor(ghostImageTopLeft.gridY);
 
-        // 2. Create Reality Canvas (Identical setup to your other functions)
-        const realityCanvas = document.createElement('canvas');
-        realityCanvas.width = width;
-        realityCanvas.height = height;
-        const realityCtx = realityCanvas.getContext('2d', { willReadFrequently: true });
-
-        // Transform: Flip Y and Translate
-        realityCtx.setTransform(1, 0, 0, -1, -startMapX, startMapY + 1);
-
-        // 3. Draw Map Tiles
-        const TILE_SIZE = (typeof SYNC_TILE_SIZE !== 'undefined') ? SYNC_TILE_SIZE : 1000;
-        const minTileX = Math.floor(startMapX / TILE_SIZE) * TILE_SIZE;
-        const maxTileX = Math.floor((startMapX + width) / TILE_SIZE) * TILE_SIZE;
-        const minTileY = Math.floor((startMapY - height - TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-        const maxTileY = Math.floor((startMapY + TILE_SIZE) / TILE_SIZE) * TILE_SIZE;
-
-        for (let tx = minTileX; tx <= maxTileX; tx += TILE_SIZE) {
-            for (let ty = minTileY; ty <= maxTileY; ty += TILE_SIZE) {
-                const tileKey = `${tx},${ty}`;
-                const tileData = tileImageCache.get(tileKey);
-                if (tileData && tileData.colorBitmap) {
-                    try { realityCtx.drawImage(tileData.colorBitmap, tx, ty); } catch (e) { }
-                }
-            }
-        }
-
-        // Reset transform
-        realityCtx.setTransform(1, 0, 0, 1, 0, 0);
-
-        // 4. Compare Data
-        const realityData = realityCtx.getImageData(0, 0, width, height).data;
+        const realityData = buildRealityImageData(startMapX, startMapY, width, height);
         const ghostData = ghostImageOriginalData.data;
 
         for (let i = 0; i < ghostData.length; i += 4) {

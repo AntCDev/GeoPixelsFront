@@ -1,9 +1,26 @@
-﻿
+// pixel-tile-layer.js
+//
+// Change summary vs. previous version:
+//  - The base layer now composites itself + all event layers ("overlays")
+//    PER TEXEL, and only then applies the 1px anti-aliasing. This removes the
+//    seam/grid that appeared where an event-layer pixel abutted a base-layer
+//    pixel (two independent 50% AA edges only cover 75%).
+//  - Event layers are marked `passive`: they own textures (setTile / setTexel /
+//    holes all still work) but don't draw themselves.
+//  - Textures use NEAREST; the shader does the bilinear blend manually after
+//    compositing.
+//
+// Wiring (in drawCachedTilesOnMap, after restackPixelLayers):
+//     for (const st of events) st.layer.passive = true;
+//     pixelTileLayer.overlays = events.map(st => st.layer);   // bottom -> top
+//
+// Assumes all layers share tile keys AND texel resolution per tile.
 
 const HOLE_TEXEL = new Uint8Array([0, 0, 0, 0]);
+const MAX_COMPOSITE_LAYERS = 4; // base + up to 3 event layers (must match shader)
 
 const PIXEL_TILE_VERT = `
-attribute vec2 a_pos;   // mercator coords (0..1)
+attribute vec2 a_pos;   // unit quad (0..1), placed via u_matrix
 attribute vec2 a_uv;
 uniform mat4 u_matrix;
 varying vec2 v_uv;
@@ -16,7 +33,12 @@ void main() {
 const PIXEL_TILE_FRAG = `
 precision highp float;
 
-uniform sampler2D u_tex;
+// bottom -> top. Unused slots are bound to a 1x1 transparent texture.
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform sampler2D u_tex2;
+uniform sampler2D u_tex3;
+
 uniform vec2  u_texSize;         // texture size in texels
 uniform float u_texelsPerPixel;  // how many texels one *device* pixel covers
 uniform float u_softness;        // 0 = hard nearest, 1 = natural, >1 = softer
@@ -24,22 +46,42 @@ uniform float u_opacity;
 
 varying vec2 v_uv;
 
+// premultiplied "over"
+vec4 over(vec4 top, vec4 bottom) { return top + bottom * (1.0 - top.a); }
+
+// Composite all layers at ONE texel (integer texel index).
+vec4 compositeAt(vec2 texel) {
+    vec2 uv = (texel + 0.5) / u_texSize;
+    vec4 c = texture2D(u_tex0, uv);
+    c = over(texture2D(u_tex1, uv), c);
+    c = over(texture2D(u_tex2, uv), c);
+    c = over(texture2D(u_tex3, uv), c);
+    return c;
+}
+
 void main() {
-    // work in texel space
-    vec2 uv = v_uv * u_texSize;
+    vec2 p = v_uv * u_texSize;          // texel space
 
     // nearest texel border ("seam")
-    vec2 seam = floor(uv + 0.5);
+    vec2 seam = floor(p + 0.5);
 
-    // width of the blend band, in texels. one device pixel wide by default.
+    // width of the blend band, in texels (one device pixel by default)
     vec2 w = max(vec2(u_texelsPerPixel * u_softness), vec2(1e-6));
 
-    // snap everything to the texel centre except inside the band, where we let
-    // the hardware's LINEAR filter interpolate -> 1px anti-aliased edges.
-    vec2 snapped = seam + clamp((uv - seam) / w, vec2(-0.5), vec2(0.5));
+    // 0 = fully the texel before the seam, 1 = fully the texel after it.
+    // Same curve the old shader got from hardware LINEAR + snapping.
+    vec2 t = clamp((p - seam) / w, vec2(-0.5), vec2(0.5)) + 0.5;
 
-    // textures are uploaded premultiplied, so a flat multiply is correct
-    gl_FragColor = texture2D(u_tex, snapped / u_texSize) * u_opacity;
+    vec2 lo = clamp(seam - 1.0, vec2(0.0), u_texSize - 1.0);
+    vec2 hi = clamp(seam,       vec2(0.0), u_texSize - 1.0);
+
+    // composite first, filter second -> no seams between layers
+    vec4 c00 = compositeAt(lo);
+    vec4 c10 = compositeAt(vec2(hi.x, lo.y));
+    vec4 c01 = compositeAt(vec2(lo.x, hi.y));
+    vec4 c11 = compositeAt(hi);
+
+    gl_FragColor = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y) * u_opacity;
 }
 `;
 
@@ -53,11 +95,15 @@ class PixelTileLayer {
         this.gl = null;
         this.program = null;
 
-        // tileKey -> { tex, w, h, west, east, north, south, verts }
+        // tileKey -> { tex, w, h, west, east, north, south, ox, oy, sx, sy, verts }
         this.tiles = new Map();
 
         // tileKey -> Set<"x,y">
         this.holes = new Map();
+
+        // compositing
+        this.overlays = [];   // PixelTileLayers composited on top of this one (bottom -> top)
+        this.passive = false; // true = holds textures only; another layer draws them
 
         // tunables
         this.softness = 1.0;
@@ -99,26 +145,46 @@ class PixelTileLayer {
         this.aPos = gl.getAttribLocation(this.program, 'a_pos');
         this.aUv = gl.getAttribLocation(this.program, 'a_uv');
         this.uMatrix = gl.getUniformLocation(this.program, 'u_matrix');
-        this.uTex = gl.getUniformLocation(this.program, 'u_tex');
+        this.uTexs = [];
+        for (let i = 0; i < MAX_COMPOSITE_LAYERS; i++) {
+            this.uTexs.push(gl.getUniformLocation(this.program, 'u_tex' + i));
+        }
         this.uTexSize = gl.getUniformLocation(this.program, 'u_texSize');
         this.uTexels = gl.getUniformLocation(this.program, 'u_texelsPerPixel');
         this.uSoftness = gl.getUniformLocation(this.program, 'u_softness');
         this.uOpacity = gl.getUniformLocation(this.program, 'u_opacity');
 
-        // one shared dynamic buffer, rewritten per tile (4 verts * 4 floats)
+        // static unit quad, triangle strip: TL, BL, TR, BR (v flipped)
         this.buffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-        //gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(16), gl.DYNAMIC_DRAW);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 0]), gl.STATIC_DRAW);
+
+        // 1x1 transparent texture for empty composite slots
+        this.emptyTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.emptyTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, HOLE_TEXEL);
+        this._setTexParams(gl);
     }
 
     onRemove(map, gl) {
         for (const t of this.tiles.values()) gl.deleteTexture(t.tex);
         this.tiles.clear();
         if (this.buffer) gl.deleteBuffer(this.buffer);
+        if (this.emptyTex) gl.deleteTexture(this.emptyTex);
         if (this.program) gl.deleteProgram(this.program);
+        this.buffer = null;
+        this.emptyTex = null;
         this.program = null;
         this.gl = null;
+    }
+
+    _setTexParams(gl) {
+        // NEAREST: the shader fetches exact texel centres and blends manually
+        // AFTER compositing the layers.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     }
 
     // ---------- tile management ----------
@@ -143,59 +209,12 @@ class PixelTileLayer {
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-
-        // LINEAR is mandatory — the shader does the "nearest" part itself.
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        this._setTexParams(gl);
 
         entry.w = source.width;
         entry.h = source.height;
-
-        // geometry
-        let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
-        for (const [lng, lat] of lngLatCorners) {
-            west = Math.min(west, lng); east = Math.max(east, lng);
-            south = Math.min(south, lat); north = Math.max(north, lat);
-        }
-        //entry.west = west; entry.east = east; entry.south = south; entry.north = north;
-
-        //const M = maplibregl.MercatorCoordinate;
-        //const tl = M.fromLngLat({ lng: west, lat: north });
-        //const br = M.fromLngLat({ lng: east, lat: south });
-
-        //// triangle strip: TL, BL, TR, BR
-        //entry.verts = new Float32Array([
-        //    tl.x, tl.y, 0, 1,
-        //    tl.x, br.y, 0, 0,
-        //    br.x, tl.y, 1, 1,
-        //    br.x, br.y, 1, 0
-        //]);
-
-
-        entry.west = west; entry.east = east; entry.south = south; entry.north = north;
-
-        const M = maplibregl.MercatorCoordinate;
-        const a = M.fromLngLat({ lng: west, lat: north });
-        const b = M.fromLngLat({ lng: east, lat: south });
-
-        // local unit quad + double-precision placement, folded into the
-        // matrix at draw time to dodge float32 precision loss at high zoom.
-        entry.ox = a.x;
-        entry.oy = a.y;
-        entry.sx = b.x - a.x;
-        entry.sy = b.y - a.y;
-
-        // triangle strip: TL, BL, TR, BR   (v flipped)
-        entry.verts = new Float32Array([
-            0, 0, 0, 1,
-            0, 1, 0, 0,
-            1, 0, 1, 1,
-            1, 1, 1, 0
-        ]);
-
         entry.key = tileKey;
+        this._setGeometry(entry, lngLatCorners);
         this._applyHoles(entry);
 
         if (this.map) this.map.triggerRepaint();
@@ -218,7 +237,26 @@ class PixelTileLayer {
     // ---------- render ----------
 
     render(gl, args) {
-        if (!this.program || this.tiles.size === 0) return;
+        if (this.passive || !this.program) return;
+
+        // bottom -> top: this layer, then its overlays (only ones with live GL)
+        const layers = [this];
+        for (const l of this.overlays) {
+            if (l && l !== this && l.gl === gl) layers.push(l);
+        }
+        if (layers.length > MAX_COMPOSITE_LAYERS) {
+            if (!this._warnedMax) {
+                console.warn(`PixelTileLayer: ${layers.length} layers, only ${MAX_COMPOSITE_LAYERS} composited`);
+                this._warnedMax = true;
+            }
+            layers.length = MAX_COMPOSITE_LAYERS;
+        }
+
+        // union of tile keys across all layers (base may be hidden/empty)
+        const keys = this._keys || (this._keys = new Set());
+        keys.clear();
+        for (const l of layers) for (const k of l.tiles.keys()) keys.add(k);
+        if (keys.size === 0) return;
 
         const raw = (args && args.defaultProjectionData)
             ? args.defaultProjectionData.mainMatrix
@@ -234,11 +272,10 @@ class PixelTileLayer {
         const vpWidth = gl.drawingBufferWidth;
 
         gl.useProgram(this.program);
-        gl.uniform1i(this.uTex, 0);
+        for (let i = 0; i < MAX_COMPOSITE_LAYERS; i++) gl.uniform1i(this.uTexs[i], i);
         gl.uniform1f(this.uOpacity, this.opacity);
         gl.uniform1f(this.uSoftness, this.softness);
 
-        gl.activeTexture(gl.TEXTURE0);
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // premultiplied
@@ -249,48 +286,47 @@ class PixelTileLayer {
         gl.vertexAttribPointer(this.aPos, 2, gl.FLOAT, false, 16, 0);
         gl.vertexAttribPointer(this.aUv, 2, gl.FLOAT, false, 16, 8);
 
-        //// only the unit quad ever goes in the buffer now — upload once
-        //if (!this._quadUploaded) {
-        //    const anyTile = this.tiles.values().next().value;
-        //    if (anyTile && anyTile.verts) {
-        //        gl.bufferSubData(gl.ARRAY_BUFFER, 0, anyTile.verts);
-        //        this._quadUploaded = true;
-        //    }
-        //}
-
-        for (const entry of this.tiles.values()) {
-            if (!entry.verts) continue;
+        for (const key of keys) {
+            // bind every slot; first existing entry supplies geometry + size
+            let geo = null;
+            for (let i = 0; i < MAX_COMPOSITE_LAYERS; i++) {
+                const e = i < layers.length ? layers[i].tiles.get(key) : null;
+                gl.activeTexture(gl.TEXTURE0 + i);
+                gl.bindTexture(gl.TEXTURE_2D, e ? e.tex : this.emptyTex);
+                if (e && !geo && e.verts) geo = e;
+            }
+            if (!geo) continue;
 
             // out = m * translate(ox, oy) * scale(sx, sy), all in f64
             for (let r = 0; r < 4; r++) {
                 const c0 = m[r], c1 = m[4 + r], c2 = m[8 + r], c3 = m[12 + r];
-                out[r] = c0 * entry.sx;
-                out[4 + r] = c1 * entry.sy;
+                out[r] = c0 * geo.sx;
+                out[4 + r] = c1 * geo.sy;
                 out[8 + r] = c2;
-                out[12 + r] = c0 * entry.ox + c1 * entry.oy + c3;
+                out[12 + r] = c0 * geo.ox + c1 * geo.oy + c3;
             }
             for (let i = 0; i < 16; i++) outF[i] = out[i];
 
-            // width of the tile's top edge, in device pixels, from *this* matrix
+            // width of the tile's top edge, in device pixels
             const x0 = (out[12]) / (out[15]);
             const x1 = (out[0] + out[12]) / (out[3] + out[15]);
             const tileScreenPx = Math.abs(x1 - x0) * 0.5 * vpWidth;
             if (!(tileScreenPx > 0)) continue;
 
-            const pxPerTexel = tileScreenPx / entry.w;
+            const pxPerTexel = tileScreenPx / geo.w;
             const texelsPerPixel = Math.min(1 / pxPerTexel, this.maxSoftTexels);
 
             gl.uniformMatrix4fv(this.uMatrix, false, outF);
-            gl.bindTexture(gl.TEXTURE_2D, entry.tex);
-            gl.uniform2f(this.uTexSize, entry.w, entry.h);
+            gl.uniform2f(this.uTexSize, geo.w, geo.h);
             gl.uniform1f(this.uTexels, texelsPerPixel);
 
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
+
+        gl.activeTexture(gl.TEXTURE0); // leave MapLibre on unit 0
     }
 
-
-
+    // ---------- holes / texel edits ----------
 
     getHoles(tileKey) {
         let s = this.holes.get(tileKey);
@@ -393,10 +429,7 @@ class PixelTileLayer {
         gl.bindTexture(gl.TEXTURE_2D, entry.tex);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        this._setTexParams(gl);
 
         entry.w = w;
         entry.h = h;
@@ -406,9 +439,6 @@ class PixelTileLayer {
         if (this.map) this.map.triggerRepaint();
     }
 
-    /** Shared geometry code. In setTile(), replace everything from
-     *  "// geometry" down to the end of the entry.verts array with:
-     *      this._setGeometry(entry, lngLatCorners);                      */
     _setGeometry(entry, lngLatCorners) {
         let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
         for (const [lng, lat] of lngLatCorners) {
@@ -417,6 +447,8 @@ class PixelTileLayer {
         }
         entry.west = west; entry.east = east; entry.south = south; entry.north = north;
 
+        // local unit quad + double-precision placement, folded into the
+        // matrix at draw time to dodge float32 precision loss at high zoom.
         const M = maplibregl.MercatorCoordinate;
         const a = M.fromLngLat({ lng: west, lat: north });
         const b = M.fromLngLat({ lng: east, lat: south });
@@ -425,11 +457,6 @@ class PixelTileLayer {
         entry.sx = b.x - a.x;
         entry.sy = b.y - a.y;
 
-        entry.verts = new Float32Array([
-            0, 0, 0, 1,
-            0, 1, 0, 0,
-            1, 0, 1, 1,
-            1, 1, 1, 0
-        ]);
+        entry.verts = true; // geometry lives in the shared static quad buffer
     }
 }

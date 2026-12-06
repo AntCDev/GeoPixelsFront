@@ -111,6 +111,11 @@
             border-color: #bee5eb;
         }
 
+        .um-scroll > * {
+            position: relative;
+            z-index: 1;
+        }
+
         .image-carousel-scrollbar {
             scrollbar-gutter: stable both-edges; /* Keeps space reserved for scrollbar */
             scrollbar-width: auto; /* For Firefox */
@@ -168,7 +173,7 @@
                 </div>
             </div>
 
-            <div class="um-scroll overflow-y-auto px-5 pt-4 pb-5 space-y-5 flex-1">
+            <div class="um-scroll overflow-y-auto overflow-x-hidden px-5 pt-4 pb-5 space-y-5 flex-1">
 
                 <!-- Visual strip: PFP 1:1 + Banner 2:1 -->
                 <div id="umInspectStrip" class="um-strip relative px-1 hidden" data-strip>
@@ -179,21 +184,19 @@
                 </div>
 
                 <!-- Identity -->
-                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
+                    <div class="relative z-10 min-w-0">
                         <h1 class="text-2xl font-bold text-gray-800 tracking-tight break-words">
                             <span id="pixelUser"></span><span id="pixelUserId" class="text-gray-400 font-medium text-lg"></span>
                         </h1>
                         <p id="umGuildLine" class="hidden text-xs text-gray-500 mt-0.5"></p>
                     </div>
-                    <div id="umGuildTagWrap" class="hidden shrink-0 max-w-full overflow-x-auto py-1">
-                        <div class="origin-left sm:origin-right scale-[0.55] sm:scale-[0.6] -my-5 -mr-16 sm:-mr-0 sm:-ml-24">
-                            <div id="guildTagContainer" class="pointer-events-none"></div>
-                        </div>
+                    <div id="umGuildTagWrap" class="hidden relative z-0 shrink-0 overflow-visible pointer-events-none">
+                        <div id="guildTagContainer"></div>
                     </div>
                 </div>
 
-                <!-- Badges — HIDDEN until badges are implemented. Remove `hidden` to show. -->
+                <!-- Badges -->
                 <div id="userBadgesSection" class="space-y-2">
                     <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Badges</h3>
                     <div id="userBadges" class="flex flex-wrap items-center gap-2"></div>
@@ -733,6 +736,7 @@
                     <button id="openClearAreaToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Clear Area Tool" onclick="toggleClearAreaTool(true)">🧹</button>
                     <button id="openRestoreAreaToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Restore Area Tool" onclick="toggleRestoreAreaTool(true)">💾</button>
                     <button id="openRollbackAreaToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Rollback User in Area" onclick="toggleRollbackAreaTool(true)">⏪</button>
+                    <button id="openGlobalRollbackToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Global User Rollback" onclick="toggleGlobalRollbackTool(true)">🌐</button>
                     <button id="openGrantEnergyToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Get Energy Tool" onclick="toggleGrantEnergyTool(true)">⚡</button>
                     <button id="openBanToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Instant Ban Tool" onclick="toggleBanTool(true)">🚫</button>
                     <button id="openRestrictReportToolBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Restrict User Reporting" onclick="toggleRestrictReportTool(true)">🔇</button>
@@ -820,6 +824,7 @@
         </div>
         <button id="christmasHelpBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer font-semibold text-gray-700" title="Christmas Event Guide">?</button>
         <button id="findArtBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer" title="Find Random Art" onclick="FindRandomArt()">🎲</button>
+        <button id="findEventArtBtn" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer text-sm leading-none tracking-tighter" title="Find Random Christmas Decoration" onclick="FindRandomArt('/FindRandomEventPixel')">🎲🎄</button>
         <button id="toggleView" class="w-10 h-10 bg-white shadow rounded-full flex items-center justify-center hover:bg-gray-100 cursor-pointer hidden" title="Toggle World View">🌎</button>
 
         <button id="styleToggle"
@@ -1045,6 +1050,14 @@
                        class="w-full p-2 border border-gray-300 rounded-md">
             </div>
 
+            <div>
+                <label for="clearLayerSelect" class="text-sm font-semibold text-gray-700 block mb-1">Layer:</label>
+                <select id="clearLayerSelect"
+                        class="w-full p-2 border border-gray-300 rounded-md bg-white cursor-pointer">
+                    <!-- Filled by populateClearLayerSelect() from MOD_LAYERS -->
+                </select>
+            </div>
+
             <div class="p-3 bg-gray-50 border border-gray-200 rounded-lg flex flex-col gap-3">
                 <label class="flex items-center gap-2 font-semibold text-sm text-gray-800 cursor-pointer">
                     <input type="radio" name="eraseMode" id="modeSpecificUser" value="user" checked onchange="toggleEraseMode()" class="w-4 h-4 text-blue-600">
@@ -1076,6 +1089,7 @@
             <div>
                 <h3 class="text-md font-semibold text-gray-700">Result:</h3>
                 <div id="clearResultBox"
+                     data-base-class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px] whitespace-pre-wrap word-wrap break-word font-mono text-sm"
                      class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px]
                         whitespace-pre-wrap word-wrap break-word font-mono text-sm">
                     Waiting for action...
@@ -1159,8 +1173,17 @@
                 <strong>Warning!</strong> This tool reverts pixels placed by the **Target User ID** to their previous state.
                 <ul class="list-disc list-inside mt-1">
                     <li>This action is irreversible.</li>
-                    <li>Pixels with no prior history will be skipped.</li>
+                    <li id="rollbackNoHistoryHint">Pixels with no prior history will be skipped.</li>
                 </ul>
+            </div>
+
+            <!-- NEW: layer selector -->
+            <div>
+                <label for="rollbackLayerSelect" class="text-sm font-semibold text-gray-700 block mb-1">Layer:</label>
+                <select id="rollbackLayerSelect" onchange="updateRollbackLayerHints()"
+                        class="w-full p-2 border border-gray-300 rounded-md bg-white cursor-pointer">
+                    <!-- Filled by populateRollbackLayerSelect() from MOD_LAYERS -->
+                </select>
             </div>
 
             <div>
@@ -1183,7 +1206,7 @@
                     Refund energy to target user
                 </label>
             </div>
-            <p class="text-xs text-gray-500 mt-[-0.5rem]">If checked, the user will be granted an energy refund based on the server multiplier.</p>
+            <p id="rollbackRefundHint" class="text-xs text-gray-500 mt-[-0.5rem]">If checked, the user will be granted an energy refund based on the server multiplier.</p>
 
             <div class="space-y-2 pt-2 border-t mt-4">
                 <div>
@@ -1212,8 +1235,85 @@
             <div>
                 <h3 class="text-md font-semibold text-gray-700">Result:</h3>
                 <div id="rollbackResultBox"
+                     data-base-class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px] whitespace-pre-wrap word-wrap break-word font-mono text-sm"
                      class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px]
                         whitespace-pre-wrap word-wrap break-word font-mono text-sm">
+                    Waiting for action...
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--Mod Global Rollback Tool-->
+    <div id="globalRollbackModal"
+         class="fixed top-24 left-[calc(50%-15rem)] bg-white rounded-2xl shadow-xl w-[90%] max-w-md p-6
+        flex flex-col gap-4 max-h-[90vh] z-50 hidden cursor-move opacity-0 scale-95 transition-all duration-150 ease-out
+        portrait:left-1/2 portrait:-translate-x-1/2">
+
+        <button onclick="toggleGlobalRollbackTool(false)"
+                class="absolute top-4 right-4 w-10 h-10 bg-white shadow rounded-full flex items-center justify-center
+                hover:bg-gray-100 cursor-pointer z-10 transition">
+            ✕
+        </button>
+
+        <h2 class="text-2xl font-bold text-gray-800 text-center flex-shrink-0 select-none">
+            Global User Rollback
+        </h2>
+
+        <div class="flex-grow overflow-y-auto pr-2 -mr-2 space-y-4">
+
+            <div class="p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm">
+                <strong>Danger!</strong> This reverts <strong>every</strong> pixel the target user currently owns on the selected layer, across the whole canvas.
+                <ul class="list-disc list-inside mt-1">
+                    <li>This action is irreversible.</li>
+                    <li>Meant for permabanned griefer accounts. Ban the user first.</li>
+                    <li>Runs in the background; the result is posted to the mod webhook.</li>
+                    <li id="globalRollbackNoHistoryHint">Pixels with no earlier owner are cleared.</li>
+                </ul>
+            </div>
+
+            <div>
+                <label for="globalRollbackLayerSelect" class="text-sm font-semibold text-gray-700 block mb-1">Layer:</label>
+                <select id="globalRollbackLayerSelect" onchange="updateGlobalRollbackLayerHints()"
+                        class="w-full p-2 border border-gray-300 rounded-md bg-white cursor-pointer">
+                    <!-- Filled by populateGlobalRollbackLayerSelect() from MOD_LAYERS -->
+                </select>
+            </div>
+
+            <div>
+                <label for="globalRollbackTargetUserIdInput" class="text-sm font-semibold text-gray-700 block mb-1">Target User ID:</label>
+                <input type="number" id="globalRollbackTargetUserIdInput" placeholder="Enter ID of user to globally roll back..."
+                       class="w-full p-2 border border-gray-300 rounded-md">
+            </div>
+
+            <div>
+                <label for="globalRollbackConfirmUserIdInput" class="text-sm font-semibold text-gray-700 block mb-1">Type the User ID again to confirm:</label>
+                <input type="number" id="globalRollbackConfirmUserIdInput" placeholder="Repeat the target user ID..."
+                       class="w-full p-2 border border-gray-300 rounded-md">
+            </div>
+
+            <div class="flex items-center gap-2">
+                <input type="checkbox" id="globalRollbackAttributionCheckbox" checked class="w-4 h-4 cursor-pointer">
+                <label for="globalRollbackAttributionCheckbox" class="text-sm text-gray-700 cursor-pointer font-medium">
+                    Attribute reverted pixels to Moderator (You)
+                </label>
+            </div>
+            <p class="text-xs text-gray-500 mt-[-0.5rem]">If unchecked, pixels will be attributed to the original user who placed them.</p>
+
+            <div class="flex flex-col gap-2 pt-2 border-t mt-4">
+                <button id="globalRollbackSubmitBtn" onclick="confirmGlobalRollback()"
+                        class="px-4 py-2 bg-red-600 text-white rounded-lg shadow hover:bg-red-700 transition cursor-pointer font-bold
+                        disabled:opacity-50 disabled:cursor-not-allowed">
+                    Globally Rollback User
+                </button>
+            </div>
+
+            <div>
+                <h3 class="text-md font-semibold text-gray-700">Result:</h3>
+                <div id="globalRollbackResultBox"
+                     data-base-class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px] whitespace-pre-wrap word-wrap break-word font-mono text-sm"
+                     class="mt-1 p-3 border border-gray-200 bg-gray-50 rounded-md min-h-[60px]
+                    whitespace-pre-wrap word-wrap break-word font-mono text-sm">
                     Waiting for action...
                 </div>
             </div>
@@ -1480,12 +1580,14 @@
             Tile History Tool
         </h2>
 
-        <div class="flex-grow overflow-y-auto pr-2 -mr-2 space-y-4">
+        <div class="flex-grow overflow-y-auto pr-2 -mr-2 space-y-4 cursor-default">
 
             <p class="text-sm text-gray-600">
-                Select a 1000x1000 tile area to view its history. You can manually enter the **base X and Y coordinates** (bottom-left corner) or use the "Select on Map" button to pick them. The server will return history for the 1000x1000 area starting at these coordinates.
+                Pick a 1000x1000 tile by its <b>base X/Y</b> (bottom-left corner) or with “Select on Map”.
+                With a 3 x 3 grid, the selected tile is the centre one.
             </p>
 
+            <!-- Area -->
             <div class="grid grid-cols-3 gap-4">
                 <div>
                     <label for="historyTileXInput" class="text-sm font-semibold text-gray-700 block mb-1">Tile X (Base):</label>
@@ -1506,18 +1608,56 @@
                 </div>
             </div>
 
-            <div>
-                <label for="historyTimestampInput" class="text-sm font-semibold text-gray-700 block mb-1">Timestamp (Unix Seconds):</label>
-                <div class="flex gap-2">
-                    <input type="number" id="historyTimestampInput" placeholder="e.g., 1678886400 (or 0 for all)"
-                           class="flex-1 p-2 border border-gray-300 rounded-md">
-                    <button id="historySetTimeToNowBtn"
-                            class="px-3 py-1 bg-gray-200 text-gray-800 text-sm rounded-lg shadow hover:bg-gray-300 transition cursor-pointer">
-                        Now
-                    </button>
+            <!-- Layers -->
+            <div class="border border-gray-200 rounded-lg p-3 space-y-2">
+                <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+                    <span class="text-sm font-semibold text-gray-700">Layers:</span>
+                    <label class="flex items-center gap-2 text-sm cursor-pointer select-none">
+                        <input type="checkbox" id="historyLayerMainChk" class="w-4 h-4" checked>
+                        Main
+                    </label>
+                    <label class="flex items-center gap-2 text-sm cursor-pointer select-none">
+                        <input type="checkbox" id="historyLayerEventChk" class="w-4 h-4">
+                        Event
+                    </label>
+                    <label class="flex items-center gap-2 text-sm">
+                        Event ID:
+                        <input type="number" id="historyEventIdInput" min="1" placeholder="active"
+                               class="w-24 p-1 border border-gray-300 rounded-md">
+                    </label>
                 </div>
-                <p class="text-xs text-gray-500 mt-1">Server returns history *after* this time. Use 0 for all history.</p>
+                <p class="text-xs text-gray-500">
+                    Checked layers are fetched on Load. After loading, checking or unchecking a layer shows or hides it instantly.
+                    Leave Event ID empty to use the active event.
+                </p>
             </div>
+
+            <!-- Fetch window -->
+            <div class="border border-gray-200 rounded-lg p-3 space-y-2">
+                <span class="text-sm font-semibold text-gray-700">Fetch changes between:</span>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                        <label for="historyFromInput" class="text-xs font-semibold text-gray-600 block mb-1">From (empty = beginning):</label>
+                        <input type="datetime-local" id="historyFromInput" step="1"
+                               class="w-full p-2 border border-gray-300 rounded-md text-sm">
+                    </div>
+                    <div>
+                        <label for="historyToInput" class="text-xs font-semibold text-gray-600 block mb-1">To (empty = now):</label>
+                        <input type="datetime-local" id="historyToInput" step="1"
+                               class="w-full p-2 border border-gray-300 rounded-md text-sm">
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-1">
+                    <button data-fetch-range="3600" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">Last 1h</button>
+                    <button data-fetch-range="21600" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">6h</button>
+                    <button data-fetch-range="86400" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">24h</button>
+                    <button data-fetch-range="259200" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">3d</button>
+                    <button data-fetch-range="604800" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">7d</button>
+                    <button data-fetch-range="2592000" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">30d</button>
+                    <button data-fetch-range="0" class="history-fetch-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">All time</button>
+                </div>
+            </div>
+
             <div class="flex flex-col sm:flex-row gap-2">
                 <button id="initiateTileSelectBtn" onclick="initiateTileSelect()"
                         class="flex-1 px-4 py-2 bg-blue-500 text-white rounded-lg shadow hover:bg-blue-600 transition cursor-pointer">
@@ -1539,23 +1679,23 @@
 
             <div class="canvas-container w-full">
                 <canvas id="historyPixelCanvas"
-                        class="w-full aspect-square border-2 border-gray-300 bg-gray-100"
+                        class="w-full aspect-square border-2 border-gray-300 bg-gray-100 cursor-grab"
                         style="image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none;">
                     Your browser does not support the canvas element.
                 </canvas>
 
-                <div class="flex justify-between items-center mt-2">
+                <div class="flex justify-between items-center mt-2 gap-2">
                     <p class="text-xs text-gray-500">
-                        Scroll/Pinch to zoom. Drag to pan. Click a pixel to copy User ID.
+                        Scroll/pinch to zoom, drag to pan. Click a pixel to copy the user ID from the topmost visible layer.
                     </p>
                     <button id="historyResetViewBtn"
-                            class="px-3 py-1 bg-gray-200 text-gray-800 text-sm rounded-lg shadow hover:bg-gray-300 transition cursor-pointer">
+                            class="px-3 py-1 bg-gray-200 text-gray-800 text-sm rounded-lg shadow hover:bg-gray-300 transition cursor-pointer flex-shrink-0">
                         Reset View
                     </button>
                 </div>
-
             </div>
 
+            <!-- Timeline -->
             <div class="timeline space-y-3" id="historyTimelineControls" style="display: none;">
                 <h3 class="text-lg font-semibold text-gray-700 border-b pb-2">Timeline</h3>
 
@@ -1564,37 +1704,66 @@
                     <span id="historyMaxTime">Max: 0</span>
                 </div>
 
-                <div class="slider-controls flex items-center gap-2">
-                    <button id="historyStepBackBtn" title="Step Back 10%"
-                            class="w-10 h-10 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer font-bold">
+                <div class="slider-controls flex items-center gap-1">
+                    <button id="historyPrevChangeBtn" title="Previous change"
+                            class="w-9 h-9 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer">
+                        ⏮
+                    </button>
+                    <button id="historyStepBackBtn" title="Back 10% of the range"
+                            class="w-9 h-9 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer font-bold">
                         &laquo;
                     </button>
-                    <input type="range" id="historyTimelineSlider" class="flex-1" min="0" max="0" value="0">
-                    <button id="historyStepForwardBtn" title="Step Forward 10%"
-                            class="w-10 h-10 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer font-bold">
+                    <input type="range" id="historyTimelineSlider" class="flex-1 mx-1" min="0" max="0" value="0">
+                    <button id="historyStepForwardBtn" title="Forward 10% of the range"
+                            class="w-9 h-9 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer font-bold">
                         &raquo;
+                    </button>
+                    <button id="historyNextChangeBtn" title="Next change"
+                            class="w-9 h-9 bg-gray-200 text-gray-800 rounded-lg shadow hover:bg-gray-300 transition cursor-pointer">
+                        ⏭
                     </button>
                 </div>
 
-                <div id="historyCurrentTimeDisplay" class="text-center font-semibold text-sm bg-gray-100 p-2 rounded-md">Current: 0</div>
+                <div class="flex items-center gap-2">
+                    <button id="historyPlayBtn" title="Play through the range in about 20 seconds"
+                            class="w-16 h-9 bg-blue-500 text-white rounded-lg shadow hover:bg-blue-600 transition cursor-pointer">
+                        ▶ Play
+                    </button>
+                    <div id="historyCurrentTimeDisplay" class="flex-1 text-center font-semibold text-sm bg-gray-100 p-2 rounded-md">Current: 0</div>
+                </div>
 
                 <div>
-                    <label for="historyStepMsInput" class="text-sm font-semibold text-gray-700 block mb-1">Slider Step (seconds):</label>
-                    <input type="number" id="historyStepMsInput" value="1"
+                    <label for="historyStepMsInput" class="text-sm font-semibold text-gray-700 block mb-1">Slider step (seconds):</label>
+                    <input type="number" id="historyStepMsInput" value="1" min="1"
                            class="w-full p-2 border border-gray-300 rounded-md">
                 </div>
 
                 <div class="timeline-range-controls space-y-2 border-t pt-3 mt-3">
-                    <h4 class="text-md font-semibold text-gray-700">Timeline Range</h4>
+                    <div class="flex justify-between items-baseline">
+                        <h4 class="text-md font-semibold text-gray-700">Timeline range</h4>
+                        <span id="historyRangeCount" class="text-xs text-gray-500"></span>
+                    </div>
+                    <p class="text-xs text-gray-500">Narrows the slider to part of the loaded history, so you can drag with more precision.</p>
+
+                    <div class="flex flex-wrap gap-1">
+                        <span class="text-xs text-gray-600 self-center mr-1">Around current time:</span>
+                        <button data-view-window="300" class="history-view-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">±5 min</button>
+                        <button data-view-window="3600" class="history-view-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">±1 h</button>
+                        <button data-view-window="21600" class="history-view-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">±6 h</button>
+                        <button data-view-window="86400" class="history-view-preset px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">±1 day</button>
+                        <button id="historyRangeStartHereBtn" class="px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">Start here</button>
+                        <button id="historyRangeEndHereBtn" class="px-2 py-1 bg-gray-200 text-gray-800 text-xs rounded-md hover:bg-gray-300 cursor-pointer">End here</button>
+                    </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
-                            <label for="historyStartTimeInput" class="text-xs font-semibold text-gray-600 block mb-1">Range Start:</label>
-                            <input type="datetime-local" id="historyStartTimeInput"
+                            <label for="historyStartTimeInput" class="text-xs font-semibold text-gray-600 block mb-1">Range start:</label>
+                            <input type="datetime-local" id="historyStartTimeInput" step="1"
                                    class="w-full p-2 border border-gray-300 rounded-md text-sm">
                         </div>
                         <div>
-                            <label for="historyEndTimeInput" class="text-xs font-semibold text-gray-600 block mb-1">Range End:</label>
-                            <input type="datetime-local" id="historyEndTimeInput"
+                            <label for="historyEndTimeInput" class="text-xs font-semibold text-gray-600 block mb-1">Range end:</label>
+                            <input type="datetime-local" id="historyEndTimeInput" step="1"
                                    class="w-full p-2 border border-gray-300 rounded-md text-sm">
                         </div>
                     </div>
@@ -1612,7 +1781,6 @@
             </div>
         </div>
     </div>
-
 
     <!--Mod Move Tool-->
     <div id="moveArtModal"
@@ -3685,7 +3853,7 @@
 
 
     <!-- Report Form Modal -->
-    <div id="reportForm" class="fixed inset-0 bg-black/50 flex items-center justify-center z-20 hidden">
+    <div id="reportForm" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 hidden">
         <div class="bg-white rounded-2xl shadow-lg p-6 w-128 max-w-full portrait:w-[95%] max-h-[90vh] overflow-y-auto">
             <h2 class="text-xl font-bold mb-4 text-gray-800">Report Form</h2>
 
@@ -4413,24 +4581,24 @@
         </div>
     </div>
 
-    <script src="./js/helpers.js?c=1"></script>
-    <script src="./js/pixel-tile-layer.js?c=2"></script>
-    <script src="./js/moderation.js?c=1"></script>
+    <script src="./js/helpers.js?c=2"></script>
+    <script src="./js/pixel-tile-layer.js?c=3"></script>
+    <script src="./js/moderation.js?c=4"></script>
     <script src="./js/styles.js?c=2"></script>
     <script src="./js/config.js?c=2"></script>
     <script src="./js/ditherer.js?c=1"></script>
-    <script src="./js/ghost.js?c=2"></script>
+    <script src="./js/ghost.js?c=3"></script>
     <script src="./js/userProfile.js?c=5"></script>
     <script src="./js/userMenu.js?c=1"></script>
     <script src="./js/image-slots.js?c=1"></script>
     <script src="./js/eventLayer.js?c=1"></script>
     <script src="./js/event-layers-gui.js?c=1"></script>
     <script src="./js/keybinds.js?c=2"></script>
-    <script src="./js/index.js?c=6"></script>
+    <script src="./js/index.js?c=14"></script>
     <script src="./js/mobile-controls.js?c=4"></script>
-    <script src="./js/event-layers.js?c=1"></script>
-    <script src="./js/reports.js?c=1"></script>
+    <script src="./js/event-layers.js?c=2"></script>
+    <script src="./js/reports.js?c=2"></script>
     <script src="./js/brushEditor.js?c=1"></script>
-    <script src="./js/winter-fx.js?c=3"></script>
+    <script src="./js/winter-fx.js?c=5"></script>
 </body>
 </html>

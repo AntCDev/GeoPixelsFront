@@ -171,12 +171,13 @@ toastEl.setAttribute('role', 'status');
 [tintEl, spriteCanvas, atmoCanvas, starBtn].forEach((e) => e.setAttribute('aria-hidden', e === starBtn ? 'false' : 'true'));
 
 function mountDom() {
-  const map = document.getElementById('map');
-  if (map) map.after(tintEl, spriteCanvas, atmoCanvas);
-  else document.body.prepend(tintEl, spriteCanvas, atmoCanvas);
-  document.body.append(starBtn, toastEl);
+    const anchor = document.getElementById('placedImageCanvas')
+        || document.getElementById('ghost-canvas')
+        || document.getElementById('map');
+    if (anchor) anchor.after(tintEl, spriteCanvas, atmoCanvas);
+    else document.body.prepend(tintEl, spriteCanvas, atmoCanvas);
+    document.body.append(starBtn, toastEl);
 }
-
 let toastTimer = 0;
 function toast(msg) {
   toastEl.textContent = msg;
@@ -560,6 +561,7 @@ function launchStar(entry) {
     starBtn.classList.remove('wfx-claimed', 'wfx-fading');
     starBtn.disabled = false;
     starBtn.style.display = 'block';
+    playBuffer(soundBufferStarFalling, 0.7);
 }
 
 function endStar() {
@@ -651,6 +653,7 @@ async function claimStar() {
     }
     endStarLater(st, 380);
 
+
     const token = typeof tokenUser !== 'undefined' ? tokenUser : null;   // eslint-disable-line no-undef
     const uid = typeof userID !== 'undefined' ? userID : null;           // eslint-disable-line no-undef
     if (!token || !uid) { toast(STAR.messages.loggedOut); return; }
@@ -669,6 +672,7 @@ async function claimStar() {
             toast(data.reward > 1 ? `You found ${data.reward} stars` : STAR.messages.found);
             // { claimed, reward, stars, starsClaimed } — hook your star counter / cosmetics UI to this
             window.dispatchEvent(new CustomEvent('winterfx:starclaimed', { detail: data }));
+            playBuffer(soundBufferStarClaim);
         } else {
             // 5xx: the server rolled back, so the star is still pending; let the next poll drop it again.
             if (res.status >= 500) starState.seen.delete(String(st.id));

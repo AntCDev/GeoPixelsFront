@@ -50,6 +50,33 @@ fetch('/mp3/MaxCharge.mp3')
 const throttledPlaySound = throttle(playPop, 47);
 const throttledRefresh = throttle(function () { return refresh(); }, 16);
 
+let soundBufferStarFalling = null;
+let soundBufferStarClaim = null;
+
+function loadSound(path, onLoad) {
+    fetch(path)
+        .then(r => r.arrayBuffer())
+        .then(buf => audioContext.decodeAudioData(buf))
+        .then(onLoad)
+        .catch(err => console.error(`Error loading ${path}:`, err));
+}
+
+loadSound('/mp3/star-falling.mp3', b => { soundBufferStarFalling = b; });
+loadSound('/mp3/star-musicbox.mp3', b => { soundBufferStarClaim = b; });
+
+function playBuffer(buffer, volume = 1) {
+    if (!buffer) return;                       // not loaded yet: skip silently
+    if (audioContext.state === 'suspended') audioContext.resume();
+    const src = audioContext.createBufferSource();
+    src.buffer = buffer;
+    const gain = audioContext.createGain();
+    gain.gain.value = volume;
+    src.connect(gain).connect(masterGainNode); // goes through your master volume
+    src.start();
+    return src;
+}
+
+
 let lastKnownResolution = -1;
 let pixelsByTile = new Map();
 const tileCache = new Map();
@@ -1468,46 +1495,9 @@ async function initMap() {
                     }
                 }
 
-                let hexColor = null;
-                let pixelFound = false;
-
-                const tileX = Math.floor(gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-                const tileY = Math.floor(gridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-                const tileKey = `${tileX},${tileY}`;
-
-                const cachedEntry = tileImageCache.get(tileKey);
-
-                if (cachedEntry && cachedEntry.colorBitmap) { 
-                    try {
-                        const localX = gridX - tileX;
-                        const localY = gridY - tileY;
-
-                        pixelReaderCtx.clearRect(0, 0, 1, 1);
-                        pixelReaderCtx.drawImage(
-                            cachedEntry.colorBitmap,
-                            localX, localY, 1, 1,
-                            0, 0, 1, 1
-                        );
-
-                        const pixelData = pixelReaderCtx.getImageData(0, 0, 1, 1).data;
-                        const r = pixelData[0];
-                        const g = pixelData[1];
-                        const b = pixelData[2];
-                        const a = pixelData[3];
-
-                        if (a > 0) {
-                            hexColor = rgbToHex(r, g, b);
-                            pixelFound = true;
-                        }
-
-                    } catch (e) {
-                        console.error(`Error reading pixel data from color bitmap for tile ${tileKey}:`, e);
-                    }
-                } else if (cachedEntry) {
-                    console.warn(`No 'bitmap' property on cachedEntry for tile ${tileKey}. (Did you mean 'userBitmap'?)`);
-                } else {
-                    console.warn(`No tile in cache for ${tileKey} to eyedrop.`);
-                }
+                const found = findTopColorAt(gridX, gridY);
+                const pixelFound = !!found;
+                const hexColor = found ? found.hexColor : null;
 
                 if (pixelFound) {
                     const colorIndex = Colors.indexOf(hexColor);
@@ -1898,61 +1888,41 @@ async function saveUserSocials() {
 }
 
 let lastRandomArtLocation = null;
-async function FindRandomArt() {
+async function FindRandomArt(endpoint = "/FindRandomPixel") {
     try {
-        // NEW: Check if Shift is held down
         if (shiftDown) {
             if (lastRandomArtLocation) {
-                // --- GO TO PREVIOUS LOCATION ---
-
-                // 1. Get the *current* location so we can store it,
-                //    allowing the user to toggle back and forth.
                 const center = map.getCenter();
                 const merc = turf.toMercator([center.lng, center.lat]);
                 const currentGridX = Math.round(merc[0] / gridSize);
                 const currentGridY = Math.round(merc[1] / gridSize);
 
-                // 2. Get the location we want to *go back to*.
                 const prevGridX = lastRandomArtLocation.x;
                 const prevGridY = lastRandomArtLocation.y;
 
-                // 3. Save the *current* location as the *new* "last location".
                 lastRandomArtLocation = { x: currentGridX, y: currentGridY };
 
-                // 4. Calculate the coordinates to navigate to.
-                const mercX = prevGridX * gridSize;
-                const mercY = prevGridY * gridSize;
-                const lngLat = turf.toWgs84([mercX, mercY]);
+                const lngLat = turf.toWgs84([prevGridX * gridSize, prevGridY * gridSize]);
 
-                // 5. Re-use the same async drawing logic from the end of this function.
                 const mapMovePromise = new Promise(resolve => map.once('moveend', resolve));
-                goToLocation(lngLat[0], lngLat[1]); // Navigate to the *previous* location
+                goToLocation(lngLat[0], lngLat[1]);
                 await mapMovePromise;
                 synchronize('partial');
-                //await processGenerationQueue();
-
-                return; // Exit the function early
-
+                return;
             } else {
-                // Shift was pressed, but we don't have a previous location saved.
                 showAlert("Info", "No previous location to return to.");
-                return; // Exit
+                return;
             }
         }
 
-        // --- NORMAL CLICK LOGIC (if shiftDown was false) ---
-
-        // Get the current center of the map for the API request.
         const center = map.getCenter();
         const merc = turf.toMercator([center.lng, center.lat]);
         const gridX = Math.round(merc[0] / gridSize);
         const gridY = Math.round(merc[1] / gridSize);
 
-        // NEW: Store the current location *before* finding a new one.
         lastRandomArtLocation = { x: gridX, y: gridY };
 
-        // Fetch a random pixel location from the server.
-        const res = await fetch(url + "/FindRandomPixel", {
+        const res = await fetch(url + endpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ X: gridX, Y: gridY })
@@ -1960,34 +1930,27 @@ async function FindRandomArt() {
 
         if (!res.ok) {
             const errorText = await res.text();
-            // NEW: If the fetch fails, don't save the "last location" as it's invalid.
             lastRandomArtLocation = null;
             throw new Error(errorText || `Server responded with status ${res.status}`);
         }
 
-        // Process the coordinates from the server.
         const coords = await res.json();
         if (!Array.isArray(coords) || coords.length !== 2) {
             throw new Error("Invalid coordinates received from server.");
         }
-        const newGridX = coords[0];
-        const newGridY = coords[1];
-        const mercX = newGridX * gridSize;
-        const mercY = newGridY * gridSize;
-        const lngLat = turf.toWgs84([mercX, mercY]);
 
-        // --- NEW DRAWING LOGIC ---
+        const lngLat = turf.toWgs84([coords[0] * gridSize, coords[1] * gridSize]);
+
         const mapMovePromise = new Promise(resolve => map.once('moveend', resolve));
-        goToLocation(lngLat[0], lngLat[1]); // Navigate to the *new* location
+        goToLocation(lngLat[0], lngLat[1]);
         await mapMovePromise;
         synchronize('partial');
-        //await synchronize();
-        //await processGenerationQueue();
 
     } catch (err) {
         showAlert("Error", `Could not find any art to show you. ${err.message}`);
     }
 }
+
 async function buy(amount) {
     try {
         buyWithInqud(amount);
@@ -3999,6 +3962,10 @@ async function applyBrushAction(centerGridX, centerGridY, mode = 'paint') {
         throttledRefresh();
     }
 }
+function getMapColorAt(gridX, gridY) {
+    const hit = findTopColorAt(gridX, gridY);
+    return hit ? hit.hexColor : null;
+}
 function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, maxToPlace) {
     // 1. Calculate how many pixels we are actually allowed to place right now
     const allowedToPlace = Math.min(maxToPlace, 6 - autoColorsPlaced);
@@ -4027,14 +3994,23 @@ function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, ma
     const startY = Math.max(0, ghostOriginY - radius);
     const endY = Math.min(ghostImage.height - 1, ghostOriginY + radius);
 
-    // 2. Scan the area ONCE to collect all valid targets
+    // 2. Read the map once for the whole scan window, then collect targets
+    if (startX > endX || startY > endY) return;
+
+    const winW = endX - startX + 1;
+    const winH = endY - startY + 1;
+    const reality = buildRealityImageData(
+        ghostImageTopLeft.gridX + startX,   // grid X of the window's left column
+        ghostImageTopLeft.gridY - startY,   // grid Y of the window's top row
+        winW, winH
+    );
+
     for (let y = startY; y <= endY; y++) {
         for (let x = startX; x <= endX; x++) {
             if (x === ghostOriginX && y === ghostOriginY) continue;
 
             const i = (y * width + x) * 4;
             if (imgData[i + 3] <= 128) continue;
-
             if (imgData[i] !== targetR || imgData[i + 1] !== targetG || imgData[i + 2] !== targetB) continue;
 
             const targetGridX = ghostImageTopLeft.gridX + x;
@@ -4044,8 +4020,10 @@ function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, ma
             const queuedPixel = queuedPixels.get(key);
             if (queuedPixel && queuedPixel.color.toUpperCase() === targetHexStr) continue;
 
-            const mapColor = getMapColorAt(targetGridX, targetGridY);
-            if (mapColor && mapColor.toUpperCase() === targetHexStr) continue;
+            // Already the right colour on the map?
+            const ri = ((y - startY) * winW + (x - startX)) * 4;
+            if (reality[ri + 3] > 0 &&
+                reality[ri] === targetR && reality[ri + 1] === targetG && reality[ri + 2] === targetB) continue;
 
             possibleTargets.push({ gridX: targetGridX, gridY: targetGridY });
         }
@@ -4162,94 +4140,143 @@ function showQuestion(body, confirmText = "Confirm", cancelText = "Cancel") {
     });
 }
 
+/** Visible pixel layers, topmost first: events by descending id, then base. */
+function getVisibleLayerStack() {
+    const stack = orderedEventLayers().reverse()
+        .map(st => ({ eventId: st.id, cache: st.cache }));
+    if (isBaseLayerVisible()) stack.push({ eventId: 0, cache: tileImageCache });
+    return stack;
+}
+
+function getTileLocal(gridX, gridY) {
+    const tileX = Math.floor(gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
+    const tileY = Math.floor(gridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
+    return { tileKey: `${tileX},${tileY}`, localX: gridX - tileX, localY: gridY - tileY };
+}
+
+/**
+ * RGBA data of the map as currently displayed (all visible layers composited),
+ * for the rectangle whose top-left grid cell is (startMapX, startMapY).
+ * Row 0 = top (highest gridY), matching ghostImageOriginalData.
+ */
+function buildRealityImageData(startMapX, startMapY, width, height) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    // Flip Y (map is up-positive) and align the top-left anchor
+    ctx.setTransform(1, 0, 0, -1, -startMapX, startMapY + 1);
+
+    const T = SYNC_TILE_SIZE;
+    const minTileX = Math.floor(startMapX / T) * T;
+    const maxTileX = Math.floor((startMapX + width) / T) * T;
+    const minTileY = Math.floor((startMapY - height - T) / T) * T;
+    const maxTileY = Math.floor((startMapY + T) / T) * T;
+
+    // Bottom -> top: base first, then events by ascending id
+    const layers = getVisibleLayerStack().reverse();
+
+    for (const { cache } of layers) {
+        for (let tx = minTileX; tx <= maxTileX; tx += T) {
+            for (let ty = minTileY; ty <= maxTileY; ty += T) {
+                const tile = cache.get(`${tx},${ty}`);
+                if (tile && tile.colorBitmap) {
+                    try { ctx.drawImage(tile.colorBitmap, tx, ty); } catch (e) { }
+                }
+            }
+        }
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return ctx.getImageData(0, 0, width, height).data;
+}
+
+
+
+/** Colour of the topmost visible pixel at this spot, or null. */
+function findTopColorAt(gridX, gridY) {
+    const { tileKey, localX, localY } = getTileLocal(gridX, gridY);
+
+    for (const { eventId, cache } of getVisibleLayerStack()) {
+        const entry = cache.get(tileKey);
+        if (!entry || !entry.colorBitmap) continue;
+        try {
+            const d = readBitmapTexel(entry.colorBitmap, localX, localY);
+            if (d[3] === 0) continue; // transparent here -> look at the layer below
+            return { eventId, hexColor: rgbToHex(d[0], d[1], d[2]) };
+        } catch (e) {
+            console.error(`Eyedropper read failed (layer ${eventId}, tile ${tileKey}):`, e);
+        }
+    }
+    return null;
+}
+
+/** Read one RGBA texel from an ImageBitmap via the 1x1 helper canvas. */
+function readBitmapTexel(bitmap, x, y) {
+    pixelReaderCtx.clearRect(0, 0, 1, 1);
+    pixelReaderCtx.drawImage(bitmap, x, y, 1, 1, 0, 0, 1, 1);
+    return pixelReaderCtx.getImageData(0, 0, 1, 1).data;
+}
+
+/**
+ * Find the topmost visible layer that owns this pixel.
+ * Order matches rendering: events by descending id, then base.
+ * Returns { eventId, targetId } or null.
+ */
+function findInspectHit(gridX, gridY) {
+    const { tileKey, localX, localY } = getTileLocal(gridX, gridY);
+
+    for (const { eventId, cache } of getVisibleLayerStack()) {
+        const entry = cache.get(tileKey);
+        if (!entry || !entry.userBitmap) continue;
+        try {
+            if (eventId > 0) {
+                if (!entry.colorBitmap) continue;
+                if (readBitmapTexel(entry.colorBitmap, localX, localY)[3] === 0) continue;
+            }
+            const d = readBitmapTexel(entry.userBitmap, localX, localY);
+            if (d[3] === 0) continue;
+            return { eventId, targetId: (d[0] << 16) | (d[1] << 8) | d[2] };
+        } catch (e) {
+            console.error(`Inspect read failed (layer ${eventId}, tile ${tileKey}):`, e);
+        }
+    }
+    return null;
+}
+
 async function inspectPixel(gridX, gridY, key) {
     selectedKey = key;
     selectionPixel = { gridX, gridY };
-
-    // Refresh canvas to show the selection box
     drawQueuedAndPreviewPixelsOnCanvas();
 
-    targetId = 0;
-    let hasUserData = false; // <-- Use a flag instead of checking targetId
+    const hit = findInspectHit(gridX, gridY);
+    targetId = hit ? hit.targetId : 0;
 
-    // 1. Find the tile this pixel belongs to
-    const tileX = Math.floor(gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-    const tileY = Math.floor(gridY / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
-    const tileKey = `${tileX},${tileY}`;
-
-    // 2. Get the cached user bitmap
-    const cachedEntry = tileImageCache.get(tileKey);
-
-    if (cachedEntry && cachedEntry.userBitmap) {
-        try {
-            // 3. Calculate local (x, y)
-            const localX = gridX - tileX;
-            const localY = gridY - tileY;
-
-            // 4. Use the helper canvas to read the single pixel
-            pixelReaderCtx.clearRect(0, 0, 1, 1);
-            pixelReaderCtx.drawImage(
-                cachedEntry.userBitmap,
-                localX, localY, 1, 1, // Source rect
-                0, 0, 1, 1            // Dest rect
-            );
-
-            // 5. Read the [R, G, B, A] data
-            const pixelData = pixelReaderCtx.getImageData(0, 0, 1, 1).data;
-
-            const r = pixelData[0];
-            const g = pixelData[1];
-            const b = pixelData[2];
-            const a = pixelData[3]; // Alpha channel
-
-            // --- START: THE FIX ---
-
-            // 6. Check the Alpha channel to see if *any* user data exists
-            if (a > 0) {
-                // This pixel has user data (it was placed OR erased).
-                hasUserData = true;
-
-                // Decode the UserID (which *can* be 0)
-                targetId = (r << 16) | (g << 8) | b;
-            }
-            // If a === 0, hasUserData remains false. This is a "true empty" pixel.
-
-            // --- END: THE FIX ---
-
-        } catch (e) {
-            console.error(`Error reading pixel data from userBitmap for tile ${tileKey}:`, e);
-        }
-    } else {
-        console.warn(`No userBitmap in cache for tile ${tileKey} to inspect.`);
+    if (!hit) {
+        showPixelUser(null, key);
+        return;
     }
 
-    // 7. Fetch profile *if* the pixel had user data (Alpha > 0)
-    if (hasUserData) { // <-- This is the corrected check
-        try {
-            // Fetch user data for the targetId (which could be 0)
-            const response = await fetch('/GetUserProfile', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ targetId: targetId })
-            });
+    try {
+        const response = await fetch('/GetUserProfile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ targetId: hit.targetId })
+        });
 
-            if (response.ok) {
-                const userData = await response.json();
-                console.log(userData)
-                showPixelUser(userData, key);
-            } else if (response.status === 404) {
-                console.warn(`User not found for ID: ${targetId}.`);
-                showPixelUser(null, key); // Show empty panel
-            } else {
+        if (response.ok) {
+            const userData = await response.json();
+            userData.layerId = hit.eventId; // optional: lets the panel say "on Christmas layer"
+            showPixelUser(userData, key);
+        } else {
+            if (response.status !== 404) {
                 console.error('Failed to get user profile:', response.status, await response.text());
-                showPixelUser(null, key); // Show empty panel
             }
-        } catch (error) {
-            console.error('Error fetching user profile:', error);
-            showPixelUser(null, key); // Show empty panel
+            showPixelUser(null, key);
         }
-    } else {
-        // --- No user data (true transparent) ---
+    } catch (error) {
+        console.error('Error fetching user profile:', error);
         showPixelUser(null, key);
     }
 }
@@ -6235,8 +6262,32 @@ function returnToPainting() {
         });
     }
 }
-function setPrimaryMode(mode) {
+let modeSwitchPending = false;
+
+async function setPrimaryMode(mode) {
     if (mode === appState.primaryMode) return;
+    if (modeSwitchPending) return; // ignore extra clicks while the dialog is open
+
+    // Confirm before discarding queued pixels (only switching to inspect clears them)
+    if (mode === 'inspect' && queuedPixels.size > 0) {
+        modeSwitchPending = true;
+        let confirmed = false;
+        try {
+            const count = queuedPixels.size;
+            confirmed = await showQuestion(
+                `You have ${count} queued pixel${count === 1 ? '' : 's'}. ` +
+                `Switching to Inspect mode will discard ${count === 1 ? 'it' : 'them'}. Are you sure?`,
+                "Discard & Switch",
+                "Keep Painting"
+            );
+        } finally {
+            modeSwitchPending = false;
+        }
+        if (!confirmed) return;
+        // The mode may have changed while the dialog was open
+        if (mode === appState.primaryMode) return;
+    }
+
     appState.primaryMode = mode;
 
     // Get both buttons (Desktop and Mobile)
@@ -6246,7 +6297,6 @@ function setPrimaryMode(mode) {
     ];
     const resumeBtn = document.getElementById("resumePaintingControl");
 
-    // Loop through buttons to update icons on both bars
     buttons.forEach(btn => {
         if (!btn) return;
         if (mode === 'action') {
@@ -6258,28 +6308,19 @@ function setPrimaryMode(mode) {
         }
     });
 
-    // Execute Mode Logic
     if (mode === 'action') {
         selectionPixel = null;
-        // MODIFIED: Use the new hide function
         hidePixelUser();
 
         document.getElementById('bottomControls').classList.remove("hidden");
         if (resumeBtn) resumeBtn.classList.add("hidden");
 
     } else { // 'inspect'
-
         document.getElementById('bottomControls').classList.add("hidden");
         if (resumeBtn) resumeBtn.classList.remove("hidden");
 
-        // --- START: FIX for Punched Holes ---
-        // (This assumes 'SYNC_TILE_SIZE' is available in this scope)
-
-        // 1. Find all tiles that have transparent pixels in the queue
+        // 1. Find tiles with transparent (punched-hole) pixels in the queue
         const tilesToRefresh = new Set();
-
-        // We iterate 'queuedPixels' because 'updatePunchedHoleTile'
-        // also reads from it, and its color is the correct hex string.
         for (const pixel of queuedPixels.values()) {
             if (pixel.color === "#00000000") {
                 const tileX = Math.floor(pixel.gridX / SYNC_TILE_SIZE) * SYNC_TILE_SIZE;
@@ -6288,15 +6329,13 @@ function setPrimaryMode(mode) {
             }
         }
 
-        // 2. NOW, clear all the queues
+        // 2. Clear all the queues
         previewPixel = null;
         queuedPixels.clear();
         queuedPixelsObjects.clear();
         queuedCorners.clear();
 
-        // 3. Trigger updates for those specific tiles.
-        // Since the queues are now empty, this will
-        // revert them to their original, non-holed state.
+        // 3. Revert those tiles to their original state
         for (const tileKey of tilesToRefresh) {
             updatePunchedHoleTile(tileKey);
         }
@@ -6364,28 +6403,18 @@ function setToolMode(tool) {
 }
 
 function toggleShiftDown() {
-    shiftDown = !shiftDown;
+    shiftLocked = !shiftLocked;
+    updateShiftDown();
+    syncShiftLockButtons();
+}
 
-    // Array of both button IDs (Original Menu + Bottom Bar)
-    const buttons = [
-        document.getElementById('shiftLockBtn'),
-        document.getElementById('shiftLockBtn_Bottom')
-    ];
-
-    buttons.forEach(shiftBtn => {
-        if (!shiftBtn) return; // Skip if button doesn't exist
-
-        if (shiftDown) {
-            shiftBtn.innerHTML = '🔒';
-            shiftBtn.title = 'Release Shift Lock';
-            shiftBtn.classList.add('bg-blue-200');
-            // Optional: If the bottom button needs different styling (e.g., text color change), handle it here
-            // But bg-blue-200 works well for both
-        } else {
-            shiftBtn.innerHTML = '🔓';
-            shiftBtn.title = 'Enable Shift Lock';
-            shiftBtn.classList.remove('bg-blue-200');
-        }
+function syncShiftLockButtons() {
+    ['shiftLockBtn', 'shiftLockBtn_Bottom'].forEach((id) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.innerHTML = shiftLocked ? '🔒' : '🔓';
+        btn.title = shiftLocked ? 'Release Shift Lock' : 'Enable Shift Lock';
+        btn.classList.toggle('bg-blue-200', shiftLocked);
     });
 }
 
@@ -7311,331 +7340,477 @@ document.getElementById('modMailReplyInput')?.addEventListener('keypress', funct
  * ========================================================================= */
 (function () {
 
-        'use strict';
-        // ---- this body runs in PAGE scope, so the site's top-level `let`
-        // ---- bindings (map, queuedPixels, gridSize, ...) are visible.
-        if (window.__geoPerf) return;
+    'use strict';
+    // ---- this body runs in PAGE scope, so the site's top-level `let`
+    // ---- bindings (map, queuedPixels, gridSize, ...) are visible.
+    if (window.__geoPerf) return;
 
-        const W = window;
+    const W = window;
 
-        const origDraw = W.drawQueuedAndPreviewPixelsOnCanvas;
-        const origOpposite = W.getOppositeColorLab;
-        const origMapColorAt = W.getMapColorAt;
-        const origRefresh = W.refresh;
+    const origDraw = W.drawQueuedAndPreviewPixelsOnCanvas;
+    const origOpposite = W.getOppositeColorLab;
+    const origMapColorAt = W.getMapColorAt;
+    const origRefresh = W.refresh;
 
-        if (typeof origDraw !== 'function') {
-            console.error('[geoPerf] drawQueuedAndPreviewPixelsOnCanvas not found; patch not applied');
-            return;
+    if (typeof origDraw !== 'function') {
+        console.error('[geoPerf] drawQueuedAndPreviewPixelsOnCanvas not found; patch not applied');
+        return;
+    }
+
+    const G = {
+        enabled: true,
+        // 'frame' -- coalesce, flush on the map's own move/render (same frame
+        //            as the WebGL canvas). Default.
+        // 'raf'   -- coalesce to the next animation frame. This is what
+        //            v0.1.0 did and it trails the map by one frame.
+        // 'off'   -- draw immediately on every call, no coalescing. What the
+        //            site did originally; affordable now that a draw is cheap.
+        mode: 'frame',
+        fallbacks: 0,        // frames where the affine check failed
+        drawn: 0,            // pixels actually rasterized last frame
+        skipped: 0,          // pixels culled last frame
+        lastMs: 0,
+    };
+
+    // =====================================================================
+    // 1. memoize getOppositeColorLab  (pure: hex -> sRGB -> XYZ -> Lab ->
+    //    invert -> XYZ -> sRGB -> hex).  Called per pixel per frame today.
+    // =====================================================================
+    const oppCache = new Map();
+    W.getOppositeColorLab = function (hex) {
+        let v = oppCache.get(hex);
+        if (v === undefined) {
+            v = origOpposite(hex);
+            oppCache.set(hex, v);
         }
+        return v;
+    };
 
-        const G = {
-            enabled: true,
-            // 'frame' -- coalesce, flush on the map's own move/render (same frame
-            //            as the WebGL canvas). Default.
-            // 'raf'   -- coalesce to the next animation frame. This is what
-            //            v0.1.0 did and it trails the map by one frame.
-            // 'off'   -- draw immediately on every call, no coalescing. What the
-            //            site did originally; affordable now that a draw is cheap.
-            mode: 'frame',
-            fallbacks: 0,        // frames where the affine check failed
-            drawn: 0,            // pixels actually rasterized last frame
-            skipped: 0,          // pixels culled last frame
-            lastMs: 0,
+    // =====================================================================
+    // 2. Layer-aware tile reads.  Each tile bitmap is decoded to ImageData
+    //    ONCE instead of drawImage()+getImageData(1,1) per query.
+    //
+    //    v0.3.0: the cache is keyed on LAYER + tile, because event layers
+    //    (e.g. the Christmas layer) use the same "x,y" tile keys as the base
+    //    layer.  Staleness is still guarded by bitmap identity -- the site
+    //    rebuilds entries with a spread (`{...currentEntry, colorBitmap}`).
+    // =====================================================================
+    const TILE_DATA_LRU = 16;            // ~4 MB each at SYNC_TILE_SIZE=1000
+    const tileData = new Map();          // "layerId|tileKey" -> {bmp, data, w, h}
+    const DECODE_FAILED = Symbol('decodeFailed');
+
+    function tileSize() {
+        return (typeof SYNC_TILE_SIZE !== 'undefined') ? SYNC_TILE_SIZE : 1000;
+    }
+
+    function tileImageDataFor(cacheKey, bmp) {
+        const cached = tileData.get(cacheKey);
+        if (cached && cached.bmp === bmp) {
+            tileData.delete(cacheKey);   // LRU touch
+            tileData.set(cacheKey, cached);
+            return cached;
+        }
+        const w = bmp.width, h = bmp.height;
+        let entry;
+        try {
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            const cx = c.getContext('2d', { willReadFrequently: true });
+            cx.clearRect(0, 0, w, h);
+            cx.drawImage(bmp, 0, 0);
+            entry = { bmp, data: cx.getImageData(0, 0, w, h).data, w, h };
+        } catch (e) {
+            console.warn('[geoPerf] tile decode failed, using original path', e);
+            return null;
+        }
+        tileData.set(cacheKey, entry);
+        while (tileData.size > TILE_DATA_LRU) tileData.delete(tileData.keys().next().value);
+        return entry;
+    }
+
+    // Colour of one cell in ONE layer.
+    //   '#RRGGBB'      -> opaque pixel on that layer
+    //   null           -> tile missing, or transparent on that layer
+    //   DECODE_FAILED  -> could not read the bitmap
+    function readLayerHex(layerId, cache, gridX, gridY) {
+        if (!cache) return null;
+        const T = tileSize();
+        const tileX = Math.floor(gridX / T) * T;
+        const tileY = Math.floor(gridY / T) * T;
+        const key = tileX + ',' + tileY;
+        const tile = cache.get(key);
+        if (!tile || !tile.colorBitmap) return null;
+
+        const localX = gridX - tileX;
+        const localY = gridY - tileY;
+
+        const t = tileImageDataFor(layerId + '|' + key, tile.colorBitmap);
+        if (!t) return DECODE_FAILED;
+        if (localX >= t.w || localY >= t.h) return null;
+
+        const i = (localY * t.w + localX) * 4;
+        if (t.data[i + 3] === 0) return null;    // same test as findTopColorAt
+        return rgbToHex(t.data[i], t.data[i + 1], t.data[i + 2]);
+    }
+
+    // The layer queued pixels will be sent to (same source placePixels uses).
+    // Resolved once per frame, not per pixel.
+    function getPaintLayer() {
+        const id = (typeof getSelectedEventId === 'function') ? getSelectedEventId() : null;
+        if (id === null || id === undefined) {
+            return { id: 0, cache: (typeof tileImageCache !== 'undefined') ? tileImageCache : null };
+        }
+        if (typeof orderedEventLayers === 'function') {
+            for (const st of orderedEventLayers()) {
+                if (String(st.id) === String(id)) return { id, cache: st.cache };
+            }
+        }
+        return { id, cache: null };   // layer not loaded -> no same-colour highlights
+    }
+
+    function paintLayerHexAt(layer, gridX, gridY) {
+        const hex = readLayerHex(layer.id, layer.cache, gridX, gridY);
+        return (hex === DECODE_FAILED) ? null : hex;
+    }
+
+    // Fast replacement for the site's getMapColorAt, with the SAME meaning:
+    // topmost visible colour across all visible layers (findTopColorAt).
+    // v0.2.0 replaced it with a base-layer-only read, which also broke any
+    // other site code that calls getMapColorAt.
+    W.getMapColorAt = function (gridX, gridY) {
+        if (!G.enabled || typeof getVisibleLayerStack !== 'function') {
+            return origMapColorAt(gridX, gridY);
+        }
+        for (const { eventId, cache } of getVisibleLayerStack()) {
+            const hex = readLayerHex(eventId, cache, gridX, gridY);
+            if (hex === DECODE_FAILED) return origMapColorAt(gridX, gridY);
+            if (hex) return hex;              // transparent -> look at the layer below
+        }
+        return null;
+    };
+
+    // =====================================================================
+    // 3. The affine grid->screen projector.
+    //
+    //    Grid cell (gx,gy) -> screen (ax + (gx-g0x)*kx, ay + (gy-g0y)*ky).
+    //    Exact when bearing == 0 and pitch == 0, which initMap enforces
+    //    (index153.js:1013-1014 disable dragRotate and rotation).
+    //
+    //    NOT assumed -- MEASURED, every frame: project 4 grid points, require
+    //    the cross terms to vanish and a 4th point to land where the linear
+    //    model says.  Fail -> return null -> caller runs the original code.
+    // =====================================================================
+    const AXIS_EPS = 0.02;   // px: bearing/pitch would blow this up immediately
+    const PRED_EPS = 0.05;   // px: 4th-point prediction error
+
+    function buildProjector() {
+        const c = map.getCenter();
+        const cm = turf.toMercator([c.lng, c.lat]);
+        const g0x = Math.round((cm[0] - offsetMetersX) / gridSize);
+        const g0y = Math.round((cm[1] - offsetMetersY) / gridSize);
+        const N = 64;
+
+        const P = (gx, gy) => map.project(turf.toWgs84([
+            gx * gridSize + offsetMetersX,
+            gy * gridSize + offsetMetersY
+        ]));
+
+        const a = P(g0x, g0y);
+        const bx = P(g0x + N, g0y);
+        const cy = P(g0x, g0y + N);
+        const kx = (bx.x - a.x) / N;
+        const ky = (cy.y - a.y) / N;
+
+        if (!isFinite(kx) || !isFinite(ky) || kx === 0 || ky === 0) return null;
+        if (Math.abs(bx.y - a.y) > AXIS_EPS) return null;   // rotated
+        if (Math.abs(cy.x - a.x) > AXIS_EPS) return null;   // rotated
+
+        const d = P(g0x + N, g0y + N);
+        if (Math.abs(a.x + N * kx - d.x) > PRED_EPS) return null;   // non-affine (pitch)
+        if (Math.abs(a.y + N * ky - d.y) > PRED_EPS) return null;
+
+        return {
+            g0x, g0y, ax: a.x, ay: a.y, kx, ky,
+            sx(gx) { return this.ax + (gx - this.g0x) * this.kx; },
+            sy(gy) { return this.ay + (gy - this.g0y) * this.ky; },
+        };
+    }
+
+    // integer grid range that is a strict SUPERSET of what the original
+    // per-pixel bounds test accepts, so the drawn set is identical.
+    function visibleRange(pr, width, height, size) {
+        const pad = size / 2 + 2 * Math.abs(pr.kx) + 2;
+        const lo = (a, b) => Math.min(a, b), hi = (a, b) => Math.max(a, b);
+        const gx1 = pr.g0x + (-pad - pr.ax) / pr.kx;
+        const gx2 = pr.g0x + (width + pad - pr.ax) / pr.kx;
+        const gy1 = pr.g0y + (-pad - pr.ay) / pr.ky;
+        const gy2 = pr.g0y + (height + pad - pr.ay) / pr.ky;
+        return {
+            gxLo: Math.floor(lo(gx1, gx2)), gxHi: Math.ceil(hi(gx1, gx2)),
+            gyLo: Math.floor(lo(gy1, gy2)), gyHi: Math.ceil(hi(gy1, gy2)),
+        };
+    }
+
+    // =====================================================================
+    // 4. The replacement draw.  Branch-for-branch identical to the original
+    //    except: positions come from the projector, off-screen pixels are
+    //    culled before projecting, corner ticks are derived arithmetically
+    //    instead of re-projected, and fillStyle is only re-assigned when the
+    //    colour actually changes.  Draw ORDER and the fill/stroke
+    //    interleaving are preserved exactly so verify() can expect 0.
+    //
+    //    v0.3.0: same-colour highlight compares against the layer being
+    //    painted on (getSelectedEventId), not the base layer.
+    // =====================================================================
+    function fastDraw() {
+        if (!queuedCanvasCtx || !map) return;
+
+        const ctx = queuedCanvasCtx;
+        const { width, height } = queuedCanvas;
+        ctx.clearRect(0, 0, width, height);
+
+        if (map.getZoom() < drawingZoom) return;
+
+        // pixelScreenSize: keep the ORIGINAL formula verbatim. Deriving it
+        // from the projector instead could flip Math.ceil() by one and
+        // resize every rect -- not worth two saved project() calls.
+        const centerLngLat = map.getCenter();
+        const centerMerc = turf.toMercator([centerLngLat.lng, centerLngLat.lat]);
+        const halfSizeGlobal = (typeof halfSize !== 'undefined') ? halfSize : 20037508.34;
+        const topLeftScreenProj = map.project(turf.toWgs84(
+            [centerMerc[0] - halfSizeGlobal, centerMerc[1] + halfSizeGlobal]));
+        const bottomRightScreenProj = map.project(turf.toWgs84(
+            [centerMerc[0] + halfSizeGlobal, centerMerc[1] - halfSizeGlobal]));
+        const pixelScreenSize = Math.abs(bottomRightScreenProj.x - topLeftScreenProj.x)
+            / ((halfSizeGlobal * 2) / gridSize);
+
+        if (pixelScreenSize < 0.5) return;
+
+        const pr = buildProjector();
+        if (!pr) { G.fallbacks++; return origDraw.call(null); }
+
+        const half = pixelScreenSize / 2;
+        const roundedSize = Math.ceil(pixelScreenSize);
+        const rng = visibleRange(pr, width, height, pixelScreenSize);
+
+        const drawErrorX = (x, y, size, color) => {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = Math.max(1, size / 6);
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + size, y + size);
+            ctx.moveTo(x + size, y);
+            ctx.lineTo(x, y + size);
+            ctx.stroke();
         };
 
-        // =====================================================================
-        // 1. memoize getOppositeColorLab  (pure: hex -> sRGB -> XYZ -> Lab ->
-        //    invert -> XYZ -> sRGB -> hex).  Called per pixel per frame today.
-        // =====================================================================
-        const oppCache = new Map();
-        W.getOppositeColorLab = function (hex) {
-            let v = oppCache.get(hex);
-            if (v === undefined) {
-                v = origOpposite(hex);
-                oppCache.set(hex, v);
+        const drawCornersFrom = (segments) => {
+            for (const seg of segments) {
+                const s = seg.geometry.coordinates[0], e = seg.geometry.coordinates[1];
+                const ss = map.project(turf.toWgs84([s[0] + offsetMetersX, s[1] + offsetMetersY]));
+                const es = map.project(turf.toWgs84([e[0] + offsetMetersX, e[1] + offsetMetersY]));
+                ctx.moveTo(ss.x, ss.y);
+                ctx.lineTo(es.x, es.y);
             }
-            return v;
         };
 
-        // =====================================================================
-        // 2. getMapColorAt: decode each tile bitmap to ImageData ONCE instead of
-        //    drawImage()+getImageData(1,1) per query.  tryAutoPlaceNearbyPixels
-        //    scans 21x21, i.e. up to 441 GPU readbacks per click.
-        //
-        //    Staleness: the cache is keyed on the ImageBitmap OBJECT, not the
-        //    tile key -- index153.js:420 rebuilds the entry with a spread
-        //    (`{...currentEntry, colorBitmap}`), which would carry a stale
-        //    cache field forward.  Comparing the bitmap identity survives that.
-        // =====================================================================
-        const TILE_DATA_LRU = 8;             // ~4 MB each at SYNC_TILE_SIZE=1000
-        const tileData = new Map();          // tileKey -> {bmp, data, w, h}
+        let drawn = 0, skipped = 0;
 
-        function tileImageDataFor(key, tile) {
-            const cached = tileData.get(key);
-            if (cached && cached.bmp === tile.colorBitmap) {
-                tileData.delete(key);        // LRU touch
-                tileData.set(key, cached);
-                return cached;
-            }
-            const bmp = tile.colorBitmap;
-            const w = bmp.width, h = bmp.height;
-            let entry;
-            try {
-                const c = document.createElement('canvas');
-                c.width = w; c.height = h;
-                const cx = c.getContext('2d', { willReadFrequently: true });
-                cx.clearRect(0, 0, w, h);
-                cx.drawImage(bmp, 0, 0);
-                entry = { bmp, data: cx.getImageData(0, 0, w, h).data, w, h };
-            } catch (e) {
-                console.warn('[geoPerf] tile decode failed, using original path', e);
-                return null;
-            }
-            tileData.set(key, entry);
-            while (tileData.size > TILE_DATA_LRU) tileData.delete(tileData.keys().next().value);
-            return entry;
-        }
+        if (appState.primaryMode === 'action') {
 
-        W.getMapColorAt = function (gridX, gridY) {
-            if (!G.enabled) return origMapColorAt(gridX, gridY);
-            if (typeof tileImageCache === 'undefined') return null;
-
-            const TILE_SIZE = (typeof SYNC_TILE_SIZE !== 'undefined') ? SYNC_TILE_SIZE : 1000;
-            const tileX = Math.floor(gridX / TILE_SIZE) * TILE_SIZE;
-            const tileY = Math.floor(gridY / TILE_SIZE) * TILE_SIZE;
-            const key = tileX + ',' + tileY;
-            const tile = tileImageCache.get(key);
-            if (!tile || !tile.colorBitmap) return null;
-
-            const localX = gridX - tileX;
-            const localY = gridY - tileY;
-            if (localX < 0 || localX >= TILE_SIZE || localY < 0 || localY >= TILE_SIZE) return null;
-
-            const t = tileImageDataFor(key, tile);
-            if (!t) return origMapColorAt(gridX, gridY);
-            if (localX >= t.w || localY >= t.h) return null;
-
-            const i = (localY * t.w + localX) * 4;
-            if (t.data[i + 3] < 10) return null;
-            return rgbToHex(t.data[i], t.data[i + 1], t.data[i + 2]);
-        };
-
-        // =====================================================================
-        // 3. The affine grid->screen projector.
-        //
-        //    Grid cell (gx,gy) -> screen (ax + (gx-g0x)*kx, ay + (gy-g0y)*ky).
-        //    Exact when bearing == 0 and pitch == 0, which initMap enforces
-        //    (index153.js:1013-1014 disable dragRotate and rotation).
-        //
-        //    NOT assumed -- MEASURED, every frame: project 4 grid points, require
-        //    the cross terms to vanish and a 4th point to land where the linear
-        //    model says.  Fail -> return null -> caller runs the original code.
-        // =====================================================================
-        const AXIS_EPS = 0.02;   // px: bearing/pitch would blow this up immediately
-        const PRED_EPS = 0.05;   // px: 4th-point prediction error
-
-        function buildProjector() {
-            const c = map.getCenter();
-            const cm = turf.toMercator([c.lng, c.lat]);
-            const g0x = Math.round((cm[0] - offsetMetersX) / gridSize);
-            const g0y = Math.round((cm[1] - offsetMetersY) / gridSize);
-            const N = 64;
-
-            const P = (gx, gy) => map.project(turf.toWgs84([
-                gx * gridSize + offsetMetersX,
-                gy * gridSize + offsetMetersY
-            ]));
-
-            const a = P(g0x, g0y);
-            const bx = P(g0x + N, g0y);
-            const cy = P(g0x, g0y + N);
-            const kx = (bx.x - a.x) / N;
-            const ky = (cy.y - a.y) / N;
-
-            if (!isFinite(kx) || !isFinite(ky) || kx === 0 || ky === 0) return null;
-            if (Math.abs(bx.y - a.y) > AXIS_EPS) return null;   // rotated
-            if (Math.abs(cy.x - a.x) > AXIS_EPS) return null;   // rotated
-
-            const d = P(g0x + N, g0y + N);
-            if (Math.abs(a.x + N * kx - d.x) > PRED_EPS) return null;   // non-affine (pitch)
-            if (Math.abs(a.y + N * ky - d.y) > PRED_EPS) return null;
-
-            return {
-                g0x, g0y, ax: a.x, ay: a.y, kx, ky,
-                sx(gx) { return this.ax + (gx - this.g0x) * this.kx; },
-                sy(gy) { return this.ay + (gy - this.g0y) * this.ky; },
-            };
-        }
-
-        // integer grid range that is a strict SUPERSET of what the original
-        // per-pixel bounds test accepts, so the drawn set is identical.
-        function visibleRange(pr, width, height, size) {
-            const pad = size / 2 + 2 * Math.abs(pr.kx) + 2;
-            const lo = (a, b) => Math.min(a, b), hi = (a, b) => Math.max(a, b);
-            const gx1 = pr.g0x + (-pad - pr.ax) / pr.kx;
-            const gx2 = pr.g0x + (width + pad - pr.ax) / pr.kx;
-            const gy1 = pr.g0y + (-pad - pr.ay) / pr.ky;
-            const gy2 = pr.g0y + (height + pad - pr.ay) / pr.ky;
-            return {
-                gxLo: Math.floor(lo(gx1, gx2)), gxHi: Math.ceil(hi(gx1, gx2)),
-                gyLo: Math.floor(lo(gy1, gy2)), gyHi: Math.ceil(hi(gy1, gy2)),
-            };
-        }
-
-        // =====================================================================
-        // 4. The replacement draw.  Branch-for-branch identical to the original
-        //    except: positions come from the projector, off-screen pixels are
-        //    culled before projecting, corner ticks are derived arithmetically
-        //    instead of re-projected, and fillStyle is only re-assigned when the
-        //    colour actually changes.  Draw ORDER and the fill/stroke
-        //    interleaving are preserved exactly so verify() can expect 0.
-        // =====================================================================
-        function fastDraw() {
-            if (!queuedCanvasCtx || !map) return;
-
-            const ctx = queuedCanvasCtx;
-            const { width, height } = queuedCanvas;
-            ctx.clearRect(0, 0, width, height);
-
-            if (map.getZoom() < drawingZoom) return;
-
-            // pixelScreenSize: keep the ORIGINAL formula verbatim. Deriving it
-            // from the projector instead could flip Math.ceil() by one and
-            // resize every rect -- not worth two saved project() calls.
-            const centerLngLat = map.getCenter();
-            const centerMerc = turf.toMercator([centerLngLat.lng, centerLngLat.lat]);
-            const halfSizeGlobal = (typeof halfSize !== 'undefined') ? halfSize : 20037508.34;
-            const topLeftScreenProj = map.project(turf.toWgs84(
-                [centerMerc[0] - halfSizeGlobal, centerMerc[1] + halfSizeGlobal]));
-            const bottomRightScreenProj = map.project(turf.toWgs84(
-                [centerMerc[0] + halfSizeGlobal, centerMerc[1] - halfSizeGlobal]));
-            const pixelScreenSize = Math.abs(bottomRightScreenProj.x - topLeftScreenProj.x)
-                / ((halfSizeGlobal * 2) / gridSize);
-
-            if (pixelScreenSize < 0.5) return;
-
-            const pr = buildProjector();
-            if (!pr) { G.fallbacks++; return origDraw.call(null); }
-
-            const half = pixelScreenSize / 2;
-            const roundedSize = Math.ceil(pixelScreenSize);
-            const rng = visibleRange(pr, width, height, pixelScreenSize);
-
-            const drawErrorX = (x, y, size, color) => {
-                ctx.strokeStyle = color;
-                ctx.lineWidth = Math.max(1, size / 6);
-                ctx.beginPath();
-                ctx.moveTo(x, y);
-                ctx.lineTo(x + size, y + size);
-                ctx.moveTo(x + size, y);
-                ctx.lineTo(x, y + size);
-                ctx.stroke();
-            };
-
-            const drawCornersFrom = (segments) => {
-                for (const seg of segments) {
-                    const s = seg.geometry.coordinates[0], e = seg.geometry.coordinates[1];
-                    const ss = map.project(turf.toWgs84([s[0] + offsetMetersX, s[1] + offsetMetersY]));
-                    const es = map.project(turf.toWgs84([e[0] + offsetMetersX, e[1] + offsetMetersY]));
-                    ctx.moveTo(ss.x, ss.y);
-                    ctx.lineTo(es.x, es.y);
-                }
-            };
-
-            let drawn = 0, skipped = 0;
-
-            if (appState.primaryMode === 'action') {
-
-                // --- 0. placed-pixel errors (already batched upstream) --------
-                if (typeof placedPixelErrors !== 'undefined' && placedPixelErrors.length > 0) {
-                    const errorBatches = new Map();
-                    for (const errPixel of placedPixelErrors) {
-                        const gx = errPixel.gridX, gy = errPixel.gridY;
-                        if (gx < rng.gxLo || gx > rng.gxHi || gy < rng.gyLo || gy > rng.gyHi) continue;
-                        const drawX = pr.sx(gx) - half;
-                        const drawY = pr.sy(gy) - half;
-                        if (!(drawX + pixelScreenSize >= 0 && drawX <= width &&
-                              drawY + pixelScreenSize >= 0 && drawY <= height)) continue;
-
-                        let oppositeColor = '#FF00FF';
-                        if (errPixel.color) {
-                            if (errPixel.color.startsWith('#')) oppositeColor = getOppositeColorLab(errPixel.color);
-                            else if (errPixel.color.startsWith('rgba')) oppositeColor = '#FF0000';
-                        }
-                        let arr = errorBatches.get(oppositeColor);
-                        if (!arr) { arr = []; errorBatches.set(oppositeColor, arr); }
-                        arr.push(Math.round(drawX), Math.round(drawY));
-                    }
-                    ctx.lineWidth = Math.max(1, roundedSize / 6);
-                    for (const [color, coords] of errorBatches) {
-                        ctx.strokeStyle = color;
-                        ctx.beginPath();
-                        for (let i = 0; i < coords.length; i += 2) {
-                            const x = coords[i], y = coords[i + 1];
-                            ctx.moveTo(x, y);            ctx.lineTo(x + roundedSize, y + roundedSize);
-                            ctx.moveTo(x + roundedSize, y); ctx.lineTo(x, y + roundedSize);
-                        }
-                        ctx.stroke();
-                    }
-                }
-
-                // --- 1. queued pixels ----------------------------------------
-                const wantSame = userConfig.highlightSameColorErrors;
-                const ghostOn = ghostImageTopLeft && ghostImageOriginalData && ghostImage &&
-                    (userConfig.highlightGhostErrors || userConfig.highlightTransparentErrors);
-                const gData = ghostOn ? ghostImageOriginalData.data : null;
-                const gW = ghostOn ? ghostImage.width : 0;
-                const gH = ghostOn ? ghostImage.height : 0;
-                const filterOff = (typeof isColorFilterDisabled !== 'undefined');
-                let lastFill = null;
-
-                // corner ticks accumulate into ONE path for ALL visible pixels
-                const cx0 = [], cy0 = [];
-                const tick = pixelScreenSize * 0.35;   // makeCorners: halfSize*0.7
-
-                for (const pixel of queuedPixels.values()) {
-                    const gx = pixel.gridX, gy = pixel.gridY;
-                    if (gx < rng.gxLo || gx > rng.gxHi || gy < rng.gyLo || gy > rng.gyHi) { skipped++; continue; }
-
+            // --- 0. placed-pixel errors (already batched upstream) --------
+            if (typeof placedPixelErrors !== 'undefined' && placedPixelErrors.length > 0) {
+                const errorBatches = new Map();
+                for (const errPixel of placedPixelErrors) {
+                    const gx = errPixel.gridX, gy = errPixel.gridY;
+                    if (gx < rng.gxLo || gx > rng.gxHi || gy < rng.gyLo || gy > rng.gyHi) continue;
                     const drawX = pr.sx(gx) - half;
                     const drawY = pr.sy(gy) - half;
                     if (!(drawX + pixelScreenSize >= 0 && drawX <= width &&
-                          drawY + pixelScreenSize >= 0 && drawY <= height)) { skipped++; continue; }
+                        drawY + pixelScreenSize >= 0 && drawY <= height)) continue;
 
-                    drawn++;
-                    cx0.push(drawX); cy0.push(drawY);
+                    let oppositeColor = '#FF00FF';
+                    if (errPixel.color) {
+                        if (errPixel.color.startsWith('#')) oppositeColor = getOppositeColorLab(errPixel.color);
+                        else if (errPixel.color.startsWith('rgba')) oppositeColor = '#FF0000';
+                    }
+                    let arr = errorBatches.get(oppositeColor);
+                    if (!arr) { arr = []; errorBatches.set(oppositeColor, arr); }
+                    arr.push(Math.round(drawX), Math.round(drawY));
+                }
+                ctx.lineWidth = Math.max(1, roundedSize / 6);
+                for (const [color, coords] of errorBatches) {
+                    ctx.strokeStyle = color;
+                    ctx.beginPath();
+                    for (let i = 0; i < coords.length; i += 2) {
+                        const x = coords[i], y = coords[i + 1];
+                        ctx.moveTo(x, y); ctx.lineTo(x + roundedSize, y + roundedSize);
+                        ctx.moveTo(x + roundedSize, y); ctx.lineTo(x, y + roundedSize);
+                    }
+                    ctx.stroke();
+                }
+            }
 
+            // --- 1. queued pixels ----------------------------------------
+            const wantSame = userConfig.highlightSameColorErrors;
+            // Resolve the target layer ONCE per frame.
+            const paintLayer = wantSame ? getPaintLayer() : null;
+            const paintLayerTag = paintLayer ? String(paintLayer.id) : null;
+
+            const ghostOn = ghostImageTopLeft && ghostImageOriginalData && ghostImage &&
+                (userConfig.highlightGhostErrors || userConfig.highlightTransparentErrors);
+            const gData = ghostOn ? ghostImageOriginalData.data : null;
+            const gW = ghostOn ? ghostImage.width : 0;
+            const gH = ghostOn ? ghostImage.height : 0;
+            const filterOff = (typeof isColorFilterDisabled !== 'undefined');
+            let lastFill = null;
+
+            // corner ticks accumulate into ONE path for ALL visible pixels
+            const cx0 = [], cy0 = [];
+            const tick = pixelScreenSize * 0.35;   // makeCorners: halfSize*0.7
+
+            for (const pixel of queuedPixels.values()) {
+                const gx = pixel.gridX, gy = pixel.gridY;
+                if (gx < rng.gxLo || gx > rng.gxHi || gy < rng.gyLo || gy > rng.gyHi) { skipped++; continue; }
+
+                const drawX = pr.sx(gx) - half;
+                const drawY = pr.sy(gy) - half;
+                if (!(drawX + pixelScreenSize >= 0 && drawX <= width &&
+                    drawY + pixelScreenSize >= 0 && drawY <= height)) { skipped++; continue; }
+
+                drawn++;
+                cx0.push(drawX); cy0.push(drawY);
+
+                const roundedX = Math.round(drawX);
+                const roundedY = Math.round(drawY);
+
+                if (lastFill !== pixel.color) { ctx.fillStyle = pixel.color; lastFill = pixel.color; }
+                ctx.fillRect(roundedX, roundedY, roundedSize, roundedSize);
+
+                // CHECK A: same-colour highlight, against the PAINT layer.
+                // The per-pixel cache is tagged with the layer it was computed
+                // for, so a value cached on the base layer (by the site or an
+                // older version of this patch) is recomputed after switching.
+                if (wantSame) {
+                    if (pixel.cacheIsSameColor === undefined || pixel.cacheSameLayer !== paintLayerTag) {
+                        const layerColor = paintLayerHexAt(paintLayer, gx, gy);
+                        if (layerColor !== null) {
+                            pixel.cacheIsSameColor = (layerColor.toUpperCase() === pixel.color.toUpperCase());
+                            pixel.cacheSameLayer = paintLayerTag;
+                        } else {
+                            // empty on this layer (or tile not loaded yet): no
+                            // highlight, and re-check next frame
+                            pixel.cacheIsSameColor = undefined;
+                            pixel.cacheSameLayer = undefined;
+                        }
+                    }
+                    if (pixel.cacheIsSameColor === true) {
+                        drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
+                        lastFill = null;   // drawErrorX does not touch fillStyle, but be safe
+                    }
+                }
+
+                // CHECK B: ghost-image highlight
+                if (ghostOn) {
+                    const ghostX = gx - ghostImageTopLeft.gridX;
+                    const ghostY = ghostImageTopLeft.gridY - gy;
+                    if (ghostX >= 0 && ghostX < gW && ghostY >= 0 && ghostY < gH) {
+                        const i = (ghostY * gW + ghostX) * 4;
+                        const r = gData[i], g = gData[i + 1], b = gData[i + 2], a = gData[i + 3];
+
+                        let isVisibleTarget = false;
+                        if (a > 128) {
+                            if (filterOff && typeof ghostActivePaletteColors !== 'undefined') {
+                                const dominantRgba = imageColorToDominantColorMap.get(`rgba(${r},${g},${b},1)`);
+                                if (isColorFilterDisabled || (dominantRgba && ghostActivePaletteColors.has(dominantRgba))) {
+                                    isVisibleTarget = true;
+                                }
+                            } else {
+                                isVisibleTarget = true;
+                            }
+                        }
+
+                        if (isVisibleTarget) {
+                            if (userConfig.highlightGhostErrors &&
+                                pixel.color.toUpperCase() !== rgbToHex(r, g, b)) {
+                                drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
+                                lastFill = null;
+                            }
+                        } else if (userConfig.highlightTransparentErrors) {
+                            drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
+                            lastFill = null;
+                        }
+                    }
+                }
+            }
+
+            // --- corner ticks: ZERO projections, one path, one stroke -----
+            // Original projected 16 points per pixel via queuedCorners.
+            // The tick geometry is fully determined by the rect the fill
+            // already uses, so it is derived, not re-projected.
+            ctx.strokeStyle = '#003366';
+            ctx.lineWidth = Math.max(1, 2 * (pixelScreenSize / gridSize));
+            ctx.beginPath();
+            for (let i = 0; i < cx0.length; i++) {
+                const X = cx0[i], Y = cy0[i], S = pixelScreenSize, t = tick;
+                ctx.moveTo(X, Y); ctx.lineTo(X + t, Y);
+                ctx.moveTo(X, Y); ctx.lineTo(X, Y + t);
+                ctx.moveTo(X + S, Y); ctx.lineTo(X + S - t, Y);
+                ctx.moveTo(X + S, Y); ctx.lineTo(X + S, Y + t);
+                ctx.moveTo(X + S, Y + S); ctx.lineTo(X + S - t, Y + S);
+                ctx.moveTo(X + S, Y + S); ctx.lineTo(X + S, Y + S - t);
+                ctx.moveTo(X, Y + S); ctx.lineTo(X + t, Y + S);
+                ctx.moveTo(X, Y + S); ctx.lineTo(X, Y + S - t);
+            }
+            ctx.stroke();
+
+            // --- 2. preview pixel (cursor brush) -- unchanged, O(brush) ---
+            if (previewPixel) {
+                const pattern = (typeof currentBrushPattern !== 'undefined' && currentBrushPattern.length > 0)
+                    ? currentBrushPattern : [{ x: 0, y: 0 }];
+                const previewLayer = userConfig.highlightSameColorErrors
+                    ? (paintLayer || getPaintLayer()) : null;
+
+                pattern.forEach(offset => {
+                    const targetGridX = previewPixel.gridX + offset.x;
+                    const targetGridY = previewPixel.gridY + offset.y;
+                    const mercCoords = [targetGridX * gridSize, targetGridY * gridSize];
+                    const drawX = pr.sx(targetGridX) - half;
+                    const drawY = pr.sy(targetGridY) - half;
                     const roundedX = Math.round(drawX);
                     const roundedY = Math.round(drawY);
 
-                    if (lastFill !== pixel.color) { ctx.fillStyle = pixel.color; lastFill = pixel.color; }
+                    if (!(drawX + pixelScreenSize >= 0 && drawX <= width &&
+                        drawY + pixelScreenSize >= 0 && drawY <= height)) return;
+
+                    ctx.fillStyle = previewPixel.color;
                     ctx.fillRect(roundedX, roundedY, roundedSize, roundedSize);
 
-                    // CHECK A: same-colour highlight (site already caches per pixel)
-                    if (wantSame) {
-                        if (pixel.cacheIsSameColor === undefined) {
-                            const mapColor = getMapColorAt(gx, gy);
-                            if (mapColor !== null) {
-                                pixel.cacheIsSameColor = (mapColor.toUpperCase() === pixel.color.toUpperCase());
-                            }
-                        }
-                        if (pixel.cacheIsSameColor === true) {
-                            drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
-                            lastFill = null;   // drawErrorX does not touch fillStyle, but be safe
+                    ctx.strokeStyle = '#003366';
+                    ctx.lineWidth = Math.max(1, 2 * (pixelScreenSize / gridSize));
+                    ctx.beginPath();
+                    drawCornersFrom(makeCorners(mercCoords));
+                    ctx.stroke();
+
+                    if (previewLayer) {
+                        const layerColor = paintLayerHexAt(previewLayer, targetGridX, targetGridY);
+                        if (layerColor && layerColor.toUpperCase() === previewPixel.color.toUpperCase()) {
+                            drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(previewPixel.color));
                         }
                     }
 
-                    // CHECK B: ghost-image highlight
-                    if (ghostOn) {
-                        const ghostX = gx - ghostImageTopLeft.gridX;
-                        const ghostY = ghostImageTopLeft.gridY - gy;
-                        if (ghostX >= 0 && ghostX < gW && ghostY >= 0 && ghostY < gH) {
-                            const i = (ghostY * gW + ghostX) * 4;
-                            const r = gData[i], g = gData[i + 1], b = gData[i + 2], a = gData[i + 3];
+                    if (ghostImageTopLeft && ghostImageOriginalData && ghostImage &&
+                        (userConfig.highlightGhostErrors || userConfig.highlightTransparentErrors)) {
+                        const ghostX = targetGridX - ghostImageTopLeft.gridX;
+                        const ghostY = ghostImageTopLeft.gridY - targetGridY;
+                        if (ghostX >= 0 && ghostX < ghostImage.width && ghostY >= 0 && ghostY < ghostImage.height) {
+                            const d = ghostImageOriginalData.data;
+                            const i = (ghostY * ghostImage.width + ghostX) * 4;
+                            const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
 
                             let isVisibleTarget = false;
                             if (a > 128) {
-                                if (filterOff && typeof ghostActivePaletteColors !== 'undefined') {
+                                if (typeof isColorFilterDisabled !== 'undefined' && typeof ghostActivePaletteColors !== 'undefined') {
                                     const dominantRgba = imageColorToDominantColorMap.get(`rgba(${r},${g},${b},1)`);
                                     if (isColorFilterDisabled || (dominantRgba && ghostActivePaletteColors.has(dominantRgba))) {
                                         isVisibleTarget = true;
@@ -7647,288 +7822,207 @@ document.getElementById('modMailReplyInput')?.addEventListener('keypress', funct
 
                             if (isVisibleTarget) {
                                 if (userConfig.highlightGhostErrors &&
-                                    pixel.color.toUpperCase() !== rgbToHex(r, g, b)) {
-                                    drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
-                                    lastFill = null;
+                                    previewPixel.color.toUpperCase() !== rgbToHex(r, g, b)) {
+                                    drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(previewPixel.color));
                                 }
                             } else if (userConfig.highlightTransparentErrors) {
-                                drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(pixel.color));
-                                lastFill = null;
-                            }
-                        }
-                    }
-                }
-
-                // --- corner ticks: ZERO projections, one path, one stroke -----
-                // Original projected 16 points per pixel via queuedCorners.
-                // The tick geometry is fully determined by the rect the fill
-                // already uses, so it is derived, not re-projected.
-                ctx.strokeStyle = '#003366';
-                ctx.lineWidth = Math.max(1, 2 * (pixelScreenSize / gridSize));
-                ctx.beginPath();
-                for (let i = 0; i < cx0.length; i++) {
-                    const X = cx0[i], Y = cy0[i], S = pixelScreenSize, t = tick;
-                    ctx.moveTo(X, Y);         ctx.lineTo(X + t, Y);
-                    ctx.moveTo(X, Y);         ctx.lineTo(X, Y + t);
-                    ctx.moveTo(X + S, Y);     ctx.lineTo(X + S - t, Y);
-                    ctx.moveTo(X + S, Y);     ctx.lineTo(X + S, Y + t);
-                    ctx.moveTo(X + S, Y + S); ctx.lineTo(X + S - t, Y + S);
-                    ctx.moveTo(X + S, Y + S); ctx.lineTo(X + S, Y + S - t);
-                    ctx.moveTo(X, Y + S);     ctx.lineTo(X + t, Y + S);
-                    ctx.moveTo(X, Y + S);     ctx.lineTo(X, Y + S - t);
-                }
-                ctx.stroke();
-
-                // --- 2. preview pixel (cursor brush) -- unchanged, O(brush) ---
-                if (previewPixel) {
-                    const pattern = (typeof currentBrushPattern !== 'undefined' && currentBrushPattern.length > 0)
-                        ? currentBrushPattern : [{ x: 0, y: 0 }];
-
-                    pattern.forEach(offset => {
-                        const targetGridX = previewPixel.gridX + offset.x;
-                        const targetGridY = previewPixel.gridY + offset.y;
-                        const mercCoords = [targetGridX * gridSize, targetGridY * gridSize];
-                        const drawX = pr.sx(targetGridX) - half;
-                        const drawY = pr.sy(targetGridY) - half;
-                        const roundedX = Math.round(drawX);
-                        const roundedY = Math.round(drawY);
-
-                        if (!(drawX + pixelScreenSize >= 0 && drawX <= width &&
-                              drawY + pixelScreenSize >= 0 && drawY <= height)) return;
-
-                        ctx.fillStyle = previewPixel.color;
-                        ctx.fillRect(roundedX, roundedY, roundedSize, roundedSize);
-
-                        ctx.strokeStyle = '#003366';
-                        ctx.lineWidth = Math.max(1, 2 * (pixelScreenSize / gridSize));
-                        ctx.beginPath();
-                        drawCornersFrom(makeCorners(mercCoords));
-                        ctx.stroke();
-
-                        if (userConfig.highlightSameColorErrors) {
-                            const mapColor = getMapColorAt(targetGridX, targetGridY);
-                            if (mapColor && mapColor.toUpperCase() === previewPixel.color.toUpperCase()) {
                                 drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(previewPixel.color));
                             }
                         }
-
-                        if (ghostImageTopLeft && ghostImageOriginalData && ghostImage &&
-                            (userConfig.highlightGhostErrors || userConfig.highlightTransparentErrors)) {
-                            const ghostX = targetGridX - ghostImageTopLeft.gridX;
-                            const ghostY = ghostImageTopLeft.gridY - targetGridY;
-                            if (ghostX >= 0 && ghostX < ghostImage.width && ghostY >= 0 && ghostY < ghostImage.height) {
-                                const d = ghostImageOriginalData.data;
-                                const i = (ghostY * ghostImage.width + ghostX) * 4;
-                                const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
-
-                                let isVisibleTarget = false;
-                                if (a > 128) {
-                                    if (typeof isColorFilterDisabled !== 'undefined' && typeof ghostActivePaletteColors !== 'undefined') {
-                                        const dominantRgba = imageColorToDominantColorMap.get(`rgba(${r},${g},${b},1)`);
-                                        if (isColorFilterDisabled || (dominantRgba && ghostActivePaletteColors.has(dominantRgba))) {
-                                            isVisibleTarget = true;
-                                        }
-                                    } else {
-                                        isVisibleTarget = true;
-                                    }
-                                }
-
-                                if (isVisibleTarget) {
-                                    if (userConfig.highlightGhostErrors &&
-                                        previewPixel.color.toUpperCase() !== rgbToHex(r, g, b)) {
-                                        drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(previewPixel.color));
-                                    }
-                                } else if (userConfig.highlightTransparentErrors) {
-                                    drawErrorX(roundedX, roundedY, roundedSize, getOppositeColorLab(previewPixel.color));
-                                }
-                            }
-                        }
-                    });
-                }
-            } else if (selectionPixel) {
-                const cornerSegs = makeCorners([selectionPixel.gridX * gridSize, selectionPixel.gridY * gridSize]);
-                ctx.strokeStyle = '#003366';
-                ctx.lineWidth = 3;
-                ctx.beginPath();
-                drawCornersFrom(cornerSegs);
-                ctx.stroke();
+                    }
+                });
             }
-
-            G.drawn = drawn;
-            G.skipped = skipped;
+        } else if (selectionPixel) {
+            const cornerSegs = makeCorners([selectionPixel.gridX * gridSize, selectionPixel.gridY * gridSize]);
+            ctx.strokeStyle = '#003366';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            drawCornersFrom(cornerSegs);
+            ctx.stroke();
         }
 
-        // =====================================================================
-        // 5. Coalesce every redraw request into ONE per animation frame.
-        //    Today: mousemove (index153.js:1277) AND map 'move'
-        //    (index153.js:1685) both call this synchronously, so a single drag
-        //    frame can pay for the full O(N) redraw more than once.
-        // =====================================================================
-        //
-        // v0.2.0 FIX: rAF alone puts the overlay ONE FRAME BEHIND the map.
-        // maplibre fires 'move' from inside its own rAF callback, so a rAF
-        // requested from that handler cannot run until the next frame -- the
-        // WebGL canvas commits with the new camera and the overlay commits with
-        // the old one. Visible as the queued layer trailing during a pan.
-        //
-        // So: keep the dirty flag (still worth it -- mousemove and 'move' both
-        // fire per frame), but FLUSH it synchronously on the map's own 'move'
-        // and 'render' events. Those run in the same task as the camera update,
-        // so both canvases commit together. The rAF is demoted to a fallback for
-        // when the map is not rendering at all (a pixel placed while the camera
-        // is still), which is the one case with no map event to hang off.
-        //
-        let dirty = false, rafId = 0;
+        G.drawn = drawn;
+        G.skipped = skipped;
+    }
 
-        function flush() {
-            if (!dirty) return;
-            dirty = false;
-            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-            drawNow();
+    // =====================================================================
+    // 5. Coalesce every redraw request into ONE per animation frame.
+    //    Today: mousemove (index153.js:1277) AND map 'move'
+    //    (index153.js:1685) both call this synchronously, so a single drag
+    //    frame can pay for the full O(N) redraw more than once.
+    // =====================================================================
+    //
+    // v0.2.0 FIX: rAF alone puts the overlay ONE FRAME BEHIND the map.
+    // maplibre fires 'move' from inside its own rAF callback, so a rAF
+    // requested from that handler cannot run until the next frame -- the
+    // WebGL canvas commits with the new camera and the overlay commits with
+    // the old one. Visible as the queued layer trailing during a pan.
+    //
+    // So: keep the dirty flag (still worth it -- mousemove and 'move' both
+    // fire per frame), but FLUSH it synchronously on the map's own 'move'
+    // and 'render' events. Those run in the same task as the camera update,
+    // so both canvases commit together. The rAF is demoted to a fallback for
+    // when the map is not rendering at all (a pixel placed while the camera
+    // is still), which is the one case with no map event to hang off.
+    //
+    let dirty = false, rafId = 0;
+
+    function flush() {
+        if (!dirty) return;
+        dirty = false;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        drawNow();
+    }
+
+    function drawNow() {
+        const t0 = performance.now();
+        try {
+            (G.enabled ? fastDraw : origDraw).call(null);
+        } catch (e) {
+            console.error('[geoPerf] draw failed, reverting to original', e);
+            G.enabled = false;
+            try { origDraw.call(null); } catch (_) { }
+        }
+        G.lastMs = performance.now() - t0;
+    }
+
+    W.drawQueuedAndPreviewPixelsOnCanvas = function () {
+        if (G.mode === 'off') return drawNow();      // no coalescing at all
+        if (dirty) return;
+        dirty = true;
+        rafId = requestAnimationFrame(() => { rafId = 0; flush(); });
+    };
+
+    // Registered AFTER the site's own map.on('move', redrawCanvases)
+    // (index153.js:1685), and maplibre calls listeners in registration
+    // order -- so by the time this runs, redrawCanvases has already marked
+    // the overlay dirty and there is something to flush. Not relying on
+    // whether 'render' fires before or after 'move' within a frame: both
+    // are hooked, and flush() no-ops when clean.
+    let mapHooked = false;
+    function hookMap() {
+        if (mapHooked) return true;
+        if (typeof map === 'undefined' || !map || typeof map.on !== 'function') return false;
+        const onFrame = () => { if (G.mode === 'frame') flush(); };
+        map.on('move', onFrame);
+        map.on('render', onFrame);
+        map.on('zoom', onFrame);
+        mapHooked = true;
+        return true;
+    }
+    if (!hookMap()) {
+        const iv = setInterval(() => { if (hookMap()) clearInterval(iv); }, 100);
+    }
+
+    // =====================================================================
+    // 6. refresh(): stop re-parsing HTML for the button label on every pixel
+    //    (961 ms of `set innerHTML` in the trace).
+    //    NOTE: throttledRefresh captured the ORIGINAL refresh by value at
+    //    index153.js:54, so brushEditor's calls still hit the old one -- but
+    //    that one calls drawQueuedAndPreviewPixelsOnCanvas(), which is now
+    //    the rAF scheduler, so the expensive half is fixed either way.
+    // =====================================================================
+    let btnEl = null, mBtnEl = null;
+    let btnLabel = null, mBtnLabel = null, btnDisabled = null;
+
+    W.refresh = function () {
+        try { W.drawQueuedAndPreviewPixelsOnCanvas(); }
+        catch (e) { console.error('Error during refresh:', e); }
+
+        if (!btnEl || !btnEl.isConnected) btnEl = document.getElementById('commitBtn');
+        if (!mBtnEl || !mBtnEl.isConnected) { mBtnEl = document.getElementById('commitBtnMobile'); mBtnLabel = null; btnDisabled = null; }
+        if (!btnEl && !mBtnEl) return;
+
+        const n = queuedPixels.size;
+
+        const label = `Paint (${n})`;
+        if (btnEl && label !== btnLabel) { btnEl.textContent = label; btnLabel = label; }
+
+        const mLabel = n > 0 ? n.toLocaleString() : 'Paint';
+        if (mBtnEl && mLabel !== mBtnLabel) {
+            mBtnEl.textContent = mLabel;
+            mBtnEl.setAttribute('aria-label', n > 0 ? `Paint ${n} pixels` : 'Paint');
+            mBtnLabel = mLabel;
         }
 
-        function drawNow() {
+        const dis = (n > currentEnergy || !subject || n < 1);
+        if (dis !== btnDisabled) {
+            if (btnEl) btnEl.disabled = dis;
+            if (mBtnEl) mBtnEl.disabled = dis;
+            btnDisabled = dis;
+        }
+    };
+
+    // =====================================================================
+    // 7. Instruments.  These can FAIL -- that is the point.
+    //    NOTE (v0.3.0): with highlightSameColorErrors on and an event layer
+    //    selected, verify() is EXPECTED to differ wherever the site's own
+    //    draw (top-visible-layer check) and this one (paint-layer check)
+    //    disagree. Turn that option off to verify the rest.
+    // =====================================================================
+    function renderInto(fn) {
+        const real = queuedCanvas, realCtx = queuedCanvasCtx;
+        const scratch = document.createElement('canvas');
+        scratch.width = real.width; scratch.height = real.height;
+        const sctx = scratch.getContext('2d', { colorSpace: 'srgb' });
+        sctx.imageSmoothingEnabled = false;
+        queuedCanvas = scratch; queuedCanvasCtx = sctx;
+        try { fn.call(null); } finally { queuedCanvas = real; queuedCanvasCtx = realCtx; }
+        return sctx.getImageData(0, 0, scratch.width, scratch.height).data;
+    }
+
+    G.verify = function () {
+        const a = renderInto(origDraw);
+        const b = renderInto(fastDraw);
+        if (a.length !== b.length) return console.error('[geoPerf] size mismatch');
+        let maxDiff = 0, nDiff = 0, first = null;
+        for (let i = 0; i < a.length; i++) {
+            const d = Math.abs(a[i] - b[i]);
+            if (d) {
+                nDiff++;
+                if (d > maxDiff) maxDiff = d;
+                if (!first) first = { px: (i / 4) | 0, x: ((i / 4) | 0) % queuedCanvas.width, y: (((i / 4) | 0) / queuedCanvas.width) | 0, orig: a[i], patched: b[i] };
+            }
+        }
+        const total = a.length / 4;
+        const out = {
+            queued: queuedPixels.size, drawn: G.drawn, culled: G.skipped,
+            canvasPixels: total, differingChannels: nDiff, maxChannelDiff: maxDiff,
+            firstDiff: first,
+            verdict: nDiff === 0 ? 'IDENTICAL'
+                : (nDiff < total * 0.001 && maxDiff <= 255 ? 'NEAR-IDENTICAL (check firstDiff — likely a Math.round tie at a rect edge)'
+                    : 'DIFFERENT — do not ship'),
+        };
+        console.table ? console.table(out) : console.log(out);
+        return out;
+    };
+
+    G.bench = function (n = 30) {
+        const timeIt = (fn) => {
+            fn.call(null);                       // warm
             const t0 = performance.now();
-            try {
-                (G.enabled ? fastDraw : origDraw).call(null);
-            } catch (e) {
-                console.error('[geoPerf] draw failed, reverting to original', e);
-                G.enabled = false;
-                try { origDraw.call(null); } catch (_) { }
-            }
-            G.lastMs = performance.now() - t0;
-        }
-
-        W.drawQueuedAndPreviewPixelsOnCanvas = function () {
-            if (G.mode === 'off') return drawNow();      // no coalescing at all
-            if (dirty) return;
-            dirty = true;
-            rafId = requestAnimationFrame(() => { rafId = 0; flush(); });
+            for (let i = 0; i < n; i++) fn.call(null);
+            return (performance.now() - t0) / n;
         };
-
-        // Registered AFTER the site's own map.on('move', redrawCanvases)
-        // (index153.js:1685), and maplibre calls listeners in registration
-        // order -- so by the time this runs, redrawCanvases has already marked
-        // the overlay dirty and there is something to flush. Not relying on
-        // whether 'render' fires before or after 'move' within a frame: both
-        // are hooked, and flush() no-ops when clean.
-        let mapHooked = false;
-        function hookMap() {
-            if (mapHooked) return true;
-            if (typeof map === 'undefined' || !map || typeof map.on !== 'function') return false;
-            const onFrame = () => { if (G.mode === 'frame') flush(); };
-            map.on('move', onFrame);
-            map.on('render', onFrame);
-            map.on('zoom', onFrame);
-            mapHooked = true;
-            return true;
-        }
-        if (!hookMap()) {
-            const iv = setInterval(() => { if (hookMap()) clearInterval(iv); }, 100);
-        }
-
-        // =====================================================================
-        // 6. refresh(): stop re-parsing HTML for the button label on every pixel
-        //    (961 ms of `set innerHTML` in the trace).
-        //    NOTE: throttledRefresh captured the ORIGINAL refresh by value at
-        //    index153.js:54, so brushEditor's calls still hit the old one -- but
-        //    that one calls drawQueuedAndPreviewPixelsOnCanvas(), which is now
-        //    the rAF scheduler, so the expensive half is fixed either way.
-        // =====================================================================
-        let btnEl = null, mBtnEl = null;
-        let btnLabel = null, mBtnLabel = null, btnDisabled = null;
-
-        W.refresh = function () {
-            try { W.drawQueuedAndPreviewPixelsOnCanvas(); }
-            catch (e) { console.error('Error during refresh:', e); }
-
-            if (!btnEl || !btnEl.isConnected) btnEl = document.getElementById('commitBtn');
-            if (!mBtnEl || !mBtnEl.isConnected) { mBtnEl = document.getElementById('commitBtnMobile'); mBtnLabel = null; btnDisabled = null; }
-            if (!btnEl && !mBtnEl) return;
-
-            const n = queuedPixels.size;
-
-            const label = `Paint (${n})`;
-            if (btnEl && label !== btnLabel) { btnEl.textContent = label; btnLabel = label; }
-
-            const mLabel = n > 0 ? n.toLocaleString() : 'Paint';
-            if (mBtnEl && mLabel !== mBtnLabel) {
-                mBtnEl.textContent = mLabel;
-                mBtnEl.setAttribute('aria-label', n > 0 ? `Paint ${n} pixels` : 'Paint');
-                mBtnLabel = mLabel;
-            }
-
-            const dis = (n > currentEnergy || !subject || n < 1);
-            if (dis !== btnDisabled) {
-                if (btnEl) btnEl.disabled = dis;
-                if (mBtnEl) mBtnEl.disabled = dis;
-                btnDisabled = dis;
-            }
+        const wasEnabled = G.enabled;
+        const orig = timeIt(origDraw);
+        const fast = timeIt(fastDraw);
+        G.enabled = wasEnabled;
+        const out = {
+            queuedPixels: queuedPixels.size, drawnOnScreen: G.drawn, culled: G.skipped,
+            originalMs: +orig.toFixed(2), patchedMs: +fast.toFixed(2),
+            speedup: +(orig / fast).toFixed(1),
+            affineFallbacks: G.fallbacks,
         };
+        console.table ? console.table(out) : console.log(out);
+        return out;
+    };
 
-        // =====================================================================
-        // 7. Instruments.  These can FAIL -- that is the point.
-        // =====================================================================
-        function renderInto(fn) {
-            const real = queuedCanvas, realCtx = queuedCanvasCtx;
-            const scratch = document.createElement('canvas');
-            scratch.width = real.width; scratch.height = real.height;
-            const sctx = scratch.getContext('2d', { colorSpace: 'srgb' });
-            sctx.imageSmoothingEnabled = false;
-            queuedCanvas = scratch; queuedCanvasCtx = sctx;
-            try { fn.call(null); } finally { queuedCanvas = real; queuedCanvasCtx = realCtx; }
-            return sctx.getImageData(0, 0, scratch.width, scratch.height).data;
-        }
+    // debug helper: what the same-colour check sees at a cell
+    G.paintLayerColorAt = (gx, gy) => paintLayerHexAt(getPaintLayer(), gx, gy);
 
-        G.verify = function () {
-            const a = renderInto(origDraw);
-            const b = renderInto(fastDraw);
-            if (a.length !== b.length) return console.error('[geoPerf] size mismatch');
-            let maxDiff = 0, nDiff = 0, first = null;
-            for (let i = 0; i < a.length; i++) {
-                const d = Math.abs(a[i] - b[i]);
-                if (d) {
-                    nDiff++;
-                    if (d > maxDiff) maxDiff = d;
-                    if (!first) first = { px: (i / 4) | 0, x: ((i / 4) | 0) % queuedCanvas.width, y: (((i / 4) | 0) / queuedCanvas.width) | 0, orig: a[i], patched: b[i] };
-                }
-            }
-            const total = a.length / 4;
-            const out = {
-                queued: queuedPixels.size, drawn: G.drawn, culled: G.skipped,
-                canvasPixels: total, differingChannels: nDiff, maxChannelDiff: maxDiff,
-                firstDiff: first,
-                verdict: nDiff === 0 ? 'IDENTICAL'
-                    : (nDiff < total * 0.001 && maxDiff <= 255 ? 'NEAR-IDENTICAL (check firstDiff — likely a Math.round tie at a rect edge)'
-                        : 'DIFFERENT — do not ship'),
-            };
-            console.table ? console.table(out) : console.log(out);
-            return out;
-        };
+    W.__geoPerf = G;
+    console.info('[geoPerf] v0.3.0 patched (mode=%s). '
+        + '__geoPerf.verify() / .bench() / .paintLayerColorAt(x,y) / .enabled=false / .mode="frame"|"raf"|"off"', G.mode);
 
-        G.bench = function (n = 30) {
-            const timeIt = (fn) => {
-                fn.call(null);                       // warm
-                const t0 = performance.now();
-                for (let i = 0; i < n; i++) fn.call(null);
-                return (performance.now() - t0) / n;
-            };
-            const wasEnabled = G.enabled;
-            const orig = timeIt(origDraw);
-            const fast = timeIt(fastDraw);
-            G.enabled = wasEnabled;
-            const out = {
-                queuedPixels: queuedPixels.size, drawnOnScreen: G.drawn, culled: G.skipped,
-                originalMs: +orig.toFixed(2), patchedMs: +fast.toFixed(2),
-                speedup: +(orig / fast).toFixed(1),
-                affineFallbacks: G.fallbacks,
-            };
-            console.table ? console.table(out) : console.log(out);
-            return out;
-        };
-
-        W.__geoPerf = G;
-        console.info('[geoPerf] v0.2.0 patched (mode=%s). '
-            + '__geoPerf.verify() / .bench() / .enabled=false / .mode="frame"|"raf"|"off"', G.mode);
-    
 })();
