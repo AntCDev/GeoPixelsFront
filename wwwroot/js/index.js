@@ -1532,33 +1532,10 @@ async function initMap() {
 
                 if (!shiftDown || e.fromKeyboard) { 
                     if (appState.brushMode === 'paint') {
-                        let isOriginAlreadyCorrect = false;
-                        const originKey = `${gridX},${gridY}`;
-                        const queuedOrigin = queuedPixels.get(originKey);
-
-                        if (queuedOrigin && queuedOrigin.color.toUpperCase() === pixelColor.toUpperCase()) {
-                            isOriginAlreadyCorrect = true;
-                        } else if (!queuedOrigin) {
-                            const mapColor = getMapColorAt(gridX, gridY);
-                            if (mapColor && mapColor.toUpperCase() === pixelColor.toUpperCase()) {
-                                isOriginAlreadyCorrect = true;
-                            }
-                        }
-
-                        const alertBody = `action 3` +
-                            `Auto Place: ${userConfig.autoPlaceOnClick}` +
-                            `Is Dragging: ${appState.isDragging}` +
-                            `Origin Correct: ${isOriginAlreadyCorrect}`;
-
-                        // Send it to showAlert
-                        //showAlert("A", alertBody);
-
-                        if (userConfig.autoPlaceOnClick && !appState.isDragging && !isOriginAlreadyCorrect) {
-                            //showAlert("A", "action 4")
+                        if (userConfig.autoPlaceOnClick && !appState.isDragging) {
                             const runCount = Math.floor(userData.level / 100) + 1;
 
                             try {
-                                // Pass runCount to a new pluralized function
                                 tryAutoPlaceNearbyPixels(gridX, gridY, pixelColor, runCount);
                             } catch (error) {
                                 console.error("Auto-place failed", error);
@@ -3974,7 +3951,13 @@ function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, ma
     if (!userConfig.autoPlaceOnClick || allowedToPlace <= 0) return;
     if (!ghostImage || !ghostImageOriginalData || !ghostImageTopLeft) return;
 
+    const paintTarget = getPaintTarget();
+    if (!paintTarget?.cache) return;
+
     const targetHexStr = selectedHexColor.toUpperCase();
+    const queuedOrigin = queuedPixels.get(`${originGridX},${originGridY}`);
+    if (queuedOrigin && queuedOrigin.color.toUpperCase() === targetHexStr) return;
+
     const cleanHex = targetHexStr.replace('#', '');
     const targetR = parseInt(cleanHex.substring(0, 2), 16);
     const targetG = parseInt(cleanHex.substring(2, 4), 16);
@@ -3994,16 +3977,22 @@ function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, ma
     const startY = Math.max(0, ghostOriginY - radius);
     const endY = Math.min(ghostImage.height - 1, ghostOriginY + radius);
 
-    // 2. Read the map once for the whole scan window, then collect targets
     if (startX > endX || startY > endY) return;
 
-    const winW = endX - startX + 1;
-    const winH = endY - startY + 1;
-    const reality = buildRealityImageData(
-        ghostImageTopLeft.gridX + startX,   // grid X of the window's left column
-        ghostImageTopLeft.gridY - startY,   // grid Y of the window's top row
-        winW, winH
-    );
+    // Include the click even when it falls just outside the template.
+    const left = originGridX - radius;
+    const top = originGridY + radius;
+    const side = radius * 2 + 1;
+    const reality = buildRealityImageData(left, top, side, side, [paintTarget]);
+
+    function matchesPaintLayer(gridX, gridY) {
+        const i = ((top - gridY) * side + (gridX - left)) * 4;
+        // Match ghost validation: transparent cells can have alpha 1 and black RGB.
+        return reality[i + 3] >= 10 &&
+            reality[i] === targetR && reality[i + 1] === targetG && reality[i + 2] === targetB;
+    }
+
+    if (!queuedOrigin && targetHexStr !== '#00000000' && matchesPaintLayer(originGridX, originGridY)) return;
 
     for (let y = startY; y <= endY; y++) {
         for (let x = startX; x <= endX; x++) {
@@ -4020,10 +4009,7 @@ function tryAutoPlaceNearbyPixels(originGridX, originGridY, selectedHexColor, ma
             const queuedPixel = queuedPixels.get(key);
             if (queuedPixel && queuedPixel.color.toUpperCase() === targetHexStr) continue;
 
-            // Already the right colour on the map?
-            const ri = ((y - startY) * winW + (x - startX)) * 4;
-            if (reality[ri + 3] > 0 &&
-                reality[ri] === targetR && reality[ri + 1] === targetG && reality[ri + 2] === targetB) continue;
+            if (matchesPaintLayer(targetGridX, targetGridY)) continue;
 
             possibleTargets.push({ gridX: targetGridX, gridY: targetGridY });
         }
@@ -4155,11 +4141,11 @@ function getTileLocal(gridX, gridY) {
 }
 
 /**
- * RGBA data of the map as currently displayed (all visible layers composited),
+ * RGBA data composited bottom to top (all visible layers by default),
  * for the rectangle whose top-left grid cell is (startMapX, startMapY).
  * Row 0 = top (highest gridY), matching ghostImageOriginalData.
  */
-function buildRealityImageData(startMapX, startMapY, width, height) {
+function buildRealityImageData(startMapX, startMapY, width, height, layers = getVisibleLayerStack().reverse()) {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -4173,9 +4159,6 @@ function buildRealityImageData(startMapX, startMapY, width, height) {
     const maxTileX = Math.floor((startMapX + width) / T) * T;
     const minTileY = Math.floor((startMapY - height - T) / T) * T;
     const maxTileY = Math.floor((startMapY + T) / T) * T;
-
-    // Bottom -> top: base first, then events by ascending id
-    const layers = getVisibleLayerStack().reverse();
 
     for (const { cache } of layers) {
         for (let tx = minTileX; tx <= maxTileX; tx += T) {
